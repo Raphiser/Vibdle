@@ -13,8 +13,8 @@ use reqwest::{
 use serde_json::Value;
 use std::{
     io::{BufReader, Read},
-    net::{IpAddr, ToSocketAddrs},
-    sync::{Arc, Mutex},
+    net::{IpAddr, SocketAddr, ToSocketAddrs},
+    sync::{Arc, Mutex, Once},
     time::{Duration, Instant},
 };
 
@@ -47,11 +47,33 @@ pub(crate) fn internal(ip: IpAddr) -> bool {
     }
 }
 
+// Check every address pinned to the client, including fallback addresses.
+pub(crate) fn check_transport(url: &Url, addrs: &[SocketAddr], authenticated: bool) -> Result<()> {
+    if url.scheme() == "http" && addrs.iter().any(|a| !a.ip().to_canonical().is_loopback()) {
+        if authenticated {
+            return Err("다른 기기로 인증 키를 보내려면 HTTPS 주소를 사용하세요.".into());
+        }
+        static WARN: Once = Once::new();
+        WARN.call_once(|| {
+            eprintln!(
+                "주의 · 다른 기기에 HTTP로 보내는 내용은 암호화되지 않습니다. HTTPS를 권장합니다."
+            );
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn local_key() -> Option<String> {
+    crate::app_env::var("LOCAL_API_KEY")
+        .ok()
+        .filter(|k| !k.is_empty())
+}
+
 impl Provider {
     pub fn local() -> Result<Self> {
         let base = crate::app_env::var("LOCAL_BASE_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into());
-        Self::intranet(&base, crate::app_env::var("LOCAL_API_KEY").ok())
+        Self::intranet(&base, local_key())
     }
 
     pub fn intranet(address: &str, token: Option<String>) -> Result<Self> {
@@ -76,6 +98,7 @@ impl Provider {
         if addresses.is_empty() || !addresses.iter().all(|addr| internal(addr.ip())) {
             return Err("로컬 모드에서는 루프백과 사설 IP만 허용됩니다.".into());
         }
+        check_transport(&base, &addresses, token.is_some())?;
         // Pin DNS to the validated addresses, including subsequent turns.
         let builder = if base.domain().is_some() {
             client().resolve_to_addrs(host, &addresses)
@@ -413,6 +436,48 @@ mod tests {
             "http://127.0.0.1:30000/v1/chat/completions"
         );
         assert!(!req.headers().contains_key("authorization"));
+    }
+    #[test]
+    fn local_credentials_require_https_outside_loopback() {
+        let mixed = [
+            "127.0.0.1:8000".parse().unwrap(),
+            "192.168.1.2:8000".parse().unwrap(),
+        ];
+        let url = Url::parse("http://localhost:8000/v1").unwrap();
+        assert!(check_transport(&url, &mixed, true).is_err());
+        for url in [
+            "http://10.10.1.2/v1",
+            "http://[fc00::a]/v1",
+            "http://[::ffff:192.168.1.2]/v1",
+        ] {
+            let err = Provider::intranet(url, Some("test-only".into()))
+                .err()
+                .expect("a private network is not a secure transport");
+            assert!(err.contains("HTTPS") && !err.contains("test-only"));
+            let plain = Provider::intranet(url, None).unwrap();
+            assert!(
+                !plain
+                    .request(None)
+                    .unwrap()
+                    .headers()
+                    .contains_key("authorization")
+            );
+        }
+        for url in [
+            "http://127.0.0.1:8000/v1",
+            "http://localhost:8000/v1",
+            "http://[::1]/v1",
+            "http://[::ffff:127.0.0.1]/v1",
+            "https://10.10.1.2/v1",
+        ] {
+            let p = Provider::intranet(url, Some("test-only".into())).unwrap();
+            for payload in [None, Some(&json!({}))] {
+                assert_eq!(
+                    p.request(payload).unwrap().headers()["authorization"],
+                    "Bearer test-only"
+                );
+            }
+        }
     }
     #[cfg(feature = "cloud")]
     #[test]

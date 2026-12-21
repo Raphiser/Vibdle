@@ -56,7 +56,7 @@ function answerBody(value) {
   return node;
 }
 
-function downloadText(name, text, type = 'text/plain') {
+function downloadText(name, text, type = 'text/plain', generated = false) {
   const url = URL.createObjectURL(new Blob([text], { type: type + ';charset=utf-8' }));
   const link = element('a');
   link.href = url;
@@ -65,6 +65,7 @@ function downloadText(name, text, type = 'text/plain') {
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30000);
+  notifyUser(name + ' 다운로드를 요청했어요.' + (generated ? ' 생성형 AI가 작성한 내용은 사용 전에 확인하세요.' : ''));
 }
 
 async function copyAnswer(text) {
@@ -131,7 +132,7 @@ function renderChoicePreview(container, reply, entry) {
     actions.append(
       localButton(
         '검토 전 초안 받기',
-        () => downloadText(documentName(entry, true), reply, 'text/markdown'),
+        () => downloadText(documentName(entry, true), reply, 'text/markdown', true),
         'Download'
       )
     );
@@ -163,7 +164,9 @@ function documentLabel(entry) {
 }
 function documentName(entry, original) {
   const version = entry.artifact?.number;
-  return 'Vibdle_' + documentLabel(entry) + (original ? '_검토전' : version ? '_v' + version : '') + '.md';
+  // Preserve the exact Markdown, including code and data that users may process as-is.
+  const prefix = Turns.hasGeneratedReply(entry) ? 'Vibdle_AI생성_' : 'Vibdle_';
+  return prefix + documentLabel(entry) + (original ? '_검토전' : version ? '_v' + version : '') + '.md';
 }
 
 function workspaceTitle(chat, latest) {
@@ -329,7 +332,11 @@ function entryMetadata(entry) {
   }
   if (isClarification(entry)) {
     box.append(
-      localButton('질문만 저장', () => downloadText('Vibdle-확인질문.md', entry.reply, 'text/markdown'), 'Download')
+      localButton(
+        '질문만 저장',
+        () => downloadText('Vibdle_AI생성_확인질문.md', entry.reply, 'text/markdown', true),
+        'Download'
+      )
     );
   }
   if (entry.reply && !isClarification(entry)) {
@@ -349,21 +356,23 @@ function entryMetadata(entry) {
 function exportConversation() {
   const chat = activeChat();
   if (!chat) return;
-  const sections = chat.entries
-    .filter((e) => !e.pending)
-    .map((e) =>
-      [
-        '## 질문',
-        e.prompt,
-        '## 답변',
-        ...(e.artifact && e.reply !== e.artifact.text ? [e.reply, '## 결과물'] : []),
-        Turns.exportText(e) || e.results?.map((r) => r && Turns.exportText(r)).join('\n\n') || '',
-      ].join('\n\n')
-    );
+  const entries = chat.entries.filter((e) => !e.pending);
+  const sections = entries.map((e) =>
+    [
+      '## 질문',
+      e.prompt,
+      Turns.hasGeneratedReply(e) ? '## 답변 · AI 생성' : '## 답변',
+      ...(e.artifact && e.reply !== e.artifact.text ? [e.reply, '## 결과물'] : []),
+      Turns.exportText(e) || e.results?.map((r) => r && Turns.exportText(r)).join('\n\n') || '',
+    ].join('\n\n')
+  );
   const open = chat.ask || chat.editing;
   if (open) sections.push('## 확인 중인 질문\n\n' + open.base);
-  if (!confirm('질문과 답변을 이 기기에 파일로 저장할까요? 민감한 내용이 포함되지 않았는지 확인하세요.')) return;
-  downloadText('Vibdle-대화.md', sections.join('\n\n---\n\n'), 'text/markdown');
+  const generated = entries.some(Turns.hasGeneratedReply);
+  const notice = generated ? '생성형 AI가 작성한 답변이 포함돼요. ' : '';
+  if (!confirm('질문과 답변을 이 기기에 파일로 저장할까요? ' + notice + '민감한 내용이 포함되지 않았는지 확인하세요.'))
+    return;
+  downloadText('Vibdle-대화.md', sections.join('\n\n---\n\n'), 'text/markdown', generated);
 }
 
 async function regenerate(entry) {

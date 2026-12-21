@@ -2635,8 +2635,7 @@ function saveDocument(entry, beforeReview = false) {
   const text = original || currentDocument(entry);
   if (!text) return;
   const name = documentName(entry, !!original);
-  downloadText(name, text, 'text/markdown');
-  notifyUser(name + ' 다운로드를 요청했어요.');
+  downloadText(name, text, 'text/markdown', Turns.hasGeneratedReply(entry));
 }
 
 async function saveFinal(entry, item, choice, recheck = false) {

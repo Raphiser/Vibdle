@@ -1,6 +1,44 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const turns = require('../ui/turns.js');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+test('대화 내보내기는 AI가 작성한 답변에만 생성 표시를 한 번씩 남기고 원문을 유지한다', () => {
+  const entries = [
+    { kind: 'template', prompt: '양식 요청', reply: '빈 양식' },
+    { kind: 'personal', prompt: '기록 찾기', reply: '일정 없음' },
+    { kind: 'chat', prompt: '연결 실패', error: '연결을 확인하세요' },
+    { kind: 'chat', prompt: '응답 중단', reply: '일부만', truncated: true },
+    { kind: 'work', prompt: '수정', reply: '초안', artifact: { text: '{"완료":true}', number: 2 } },
+    { kind: 'agents', prompt: '분할', results: [{ error: '실패' }, { reply: '작업 결과' }] },
+    { kind: 'agents', prompt: '취소', results: [{ error: '실패' }] },
+    { kind: 'chat', prompt: '진행 중', reply: '미저장', pending: true },
+  ];
+  const before = structuredClone(entries);
+  const confirmations = [];
+  const context = { Turns: turns, activeChat: () => ({ entries }), confirm: (message) => confirmations.push(message) };
+  vm.runInNewContext(fs.readFileSync('ui/answers.js', 'utf8'), context);
+  const downloads = [];
+  context.downloadText = (_, content) => downloads.push(content);
+  context.exportConversation();
+  context.exportConversation();
+  const [text, repeated] = downloads;
+  assert.equal(repeated, text);
+  assert.match(confirmations[0], /생성형 AI/);
+  assert.equal((text.match(/## 답변 · AI 생성/g) || []).length, 3);
+  assert.match(text, /## 답변\n\n빈 양식/);
+  assert.match(text, /## 답변\n\n일정 없음/);
+  assert.match(text, /## 답변 · AI 생성\n\n> 미완료 · 출력 한도 도달\n\n일부만/);
+  assert.match(text, /## 답변 · AI 생성\n\n초안\n\n## 결과물\n\n\{"완료":true\}/);
+  assert.match(text, /분할\n\n## 답변 · AI 생성[^#]*작업 결과/);
+  assert.doesNotMatch(text, /미저장/);
+  assert.deepEqual(entries, before);
+  entries.splice(3);
+  context.exportConversation();
+  assert.doesNotMatch(confirmations.at(-1), /생성형 AI/);
+  assert.doesNotMatch(downloads.at(-1), /AI 생성/);
+});
 
 test('a clarification commits the question only after save, without inventing a chat entry', async () => {
   const chat = { entries: [], editing: { base: 'old' } };

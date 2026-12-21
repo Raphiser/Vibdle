@@ -198,6 +198,7 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
     );
     let page = ui.raw(&format!("GET / HTTP/1.1\r\n{base}\r\n"));
     assert_eq!(page.headers["cache-control"], "no-store");
+    assert_eq!(page.headers["x-dns-prefetch-control"], "off");
     assert!(
         page.headers["content-security-policy"]
             .split(';')
@@ -2088,6 +2089,34 @@ fn compatibility_retries_stop_on_cancel_or_connection_replacement() {
 }
 
 #[test]
+fn managed_rest_and_mcp_credentials_require_https_outside_loopback() {
+    let (ui, dir, listener) = tool_test();
+    let mut entry = rest_entry(&listener, "GET");
+    entry["endpoint"]["url"] = json!("http://192.168.1.5/counts");
+    for api_key in [false, true] {
+        entry["endpoint"]["apiKey"] = json!(api_key);
+        let mcp = json!({"kind":"mcp","id":"reports","mode":"manual","confirm":true,
+            "allowedTools":["summary"],"server":{"transport":"http","endpoint":entry["endpoint"]}});
+        for tool in [&entry, &mcp] {
+            let blocked = ui.post(MANAGE, json!({"action":"add","revision":0,"entry":tool}));
+            blocked.assert_error(400);
+            assert!(
+                blocked.text().contains("HTTPS") && !blocked.text().contains("secret-sentinel")
+            );
+        }
+    }
+    // Saving a tool validates its settings without issuing a request to the destination.
+    entry["endpoint"]["url"] = json!("https://192.168.1.5/counts");
+    ui.post(MANAGE, json!({"action":"add","revision":0,"entry":entry}))
+        .assert_success();
+    entry["endpoint"] = json!({"url":"http://192.168.1.5/counts"});
+    ui.post(MANAGE, json!({"action":"edit","revision":1,"entry":entry}))
+        .assert_success();
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn managed_tools_persist_validate_and_respect_explicit_selection() {
     let (ui, dir, listener) = tool_test();
     let mut entry = rest_entry(&listener, "GET");
@@ -2449,6 +2478,18 @@ fn cloud_services_are_independent_revision_guarded_and_ephemeral() {
         .map(|entry| entry["id"].as_str().unwrap())
         .collect();
     assert_eq!(providers, CLOUD_SERVICES);
+    ui.get("/api/models").assert_error(409);
+    // A stale or mismatched tab must not cause a request to the current provider.
+    ui.post(
+        "/api/models",
+        json!({"provider":"anthropic","keyRevision":0}),
+    )
+    .assert_error(409);
+    ui.post(
+        "/api/models",
+        json!({"provider":"openrouter","keyRevision":1}),
+    )
+    .assert_error(409);
     for (i, id) in CLOUD_SERVICES.into_iter().enumerate() {
         let updated = ui
             .post(

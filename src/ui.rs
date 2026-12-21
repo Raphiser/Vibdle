@@ -683,9 +683,35 @@ impl Server {
                 let _slot = self.upstream_slot()?;
                 self.profile.listing_provider()?.0.live_load()
             }
-            (Method::Get, "/api/models") => {
+            (method, "/api/models") => {
                 let _slot = self.upstream_slot()?;
-                let (provider, revision) = self.profile.listing_provider()?;
+                let (provider, revision) = match (&self.profile, method) {
+                    (Profile::Local(_), Method::Get) => self.profile.listing_provider()?,
+                    #[cfg(feature = "cloud")]
+                    (Profile::Cloud(state), Method::Post) => {
+                        // Pin the confirmed destination before any outbound I/O. A different
+                        // tab may have switched providers since the user saw the notice.
+                        #[derive(Deserialize)]
+                        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                        struct Destination {
+                            provider: Cloud,
+                            key_revision: u64,
+                        }
+                        let choice: Destination = decode(&request.body)?;
+                        let state = state.lock().unwrap();
+                        state.check(Some(choice.key_revision))?;
+                        let (service, router) = state.connection()?;
+                        if service != choice.provider {
+                            return Err(Error::message(409, KEY_CHANGED));
+                        }
+                        (router, state.revision)
+                    }
+                    #[cfg(feature = "cloud")]
+                    (Profile::Cloud(_), _) => {
+                        return Err(Error::message(409, "먼저 API 연결을 확인해 주세요."));
+                    }
+                    _ => return Err(Error::message(404, "요청 경로를 찾을 수 없습니다.")),
+                };
                 let catalog = provider.catalog().map_err(upstream_error)?;
                 let mut result = json!({"models":catalog.keys().collect::<Vec<_>>()});
                 if catalog.values().any(|v| *v != tokens::Limits::default()) {

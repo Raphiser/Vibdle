@@ -62,7 +62,9 @@ class ResumeTests(unittest.TestCase):
                         os.close(slave)
                         os.close(master)
                     self.assertEqual(server.calls, ['demo'] if available else [])
+                    self.assertIn('생성형 AI', result.stderr)
                     if available:
+                        self.assertIn('AI 생성 > M2', result.stdout)
                         saved = json.loads(archive.read_text())['chats'][0]['chat']['entries']
                         self.assertEqual(saved, [dict(turn, reply='M1M2', truncated=False, responseStatus='complete')])
                     else:

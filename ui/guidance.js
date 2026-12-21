@@ -255,6 +255,7 @@ async function startQuestion(kind, base, files, choice) {
 // explicit choice may start an answer, subject to the usual confirmations.
 async function planChoices(chat, target, kind) {
   if (operation || confirming || keyUpdating || harnessBusy || fileBusy || !guideSize) return;
+  if (cloudConnectionPending()) return showKey();
   const more = kind === 'more';
   const selected = model;
   const revision = status?.keyRevision;

@@ -5,6 +5,8 @@ Vibdle by Raphiser · Local · Windows x64
    자동으로 열리지 않으면 Vibdle 창에 표시된 127.0.0.1 주소를 브라우저에 입력하세요.
 
 2. 연결이 필요하면 왼쪽 위 메뉴를 열고 사내 AI 연결에서 담당자에게 받은 /v1 주소를 입력하고 연결 확인 후 저장을 누르세요.
+   다른 컴퓨터의 모델과 도구에 인증 키를 보내려면 HTTPS가 필요합니다.
+   키가 없어도 HTTP는 질문과 첨부 내용이 암호화되지 않습니다. 신뢰하는 HTTPS 서버를 사용하세요.
    연결되면 입력창에 할 일을 적거나 회의 메모 정리 등 예시를 고른 뒤 자료를 붙여 넣고 보내세요.
    단계별로 시작을 누르면 업무 선택부터 결과 확인까지 안내합니다. 위쪽 가가 버튼으로 글자를 키울 수 있습니다.
    답변 아래에서 다음 작업을 고르거나 입력창에 직접 적으세요. 확인 질문은 알아서 진행으로 넘길 수 있습니다.
@@ -30,5 +32,6 @@ Vibdle by Raphiser · Local · Windows x64
 설정과 모델 진단 기록은 %LOCALAPPDATA%\Vibdle\local에 따로 저장됩니다.
 Windows 설정의 설치된 앱 목록에서 Vibdle Local을 제거할 수 있습니다. 설정 폴더는 제거 후에도 유지됩니다.
 
+설치 폴더의 PRIVACY.md에서 저장 위치, 전송 범위와 삭제 방법을 확인하세요.
 설치 폴더의 LICENSE.txt는 Vibdle의 MIT 라이선스입니다.
-licenses 폴더에는 Rust 의존성, Rust 표준 라이브러리, pstack, Lucide, Marked, DOMPurify, PDF.js와 core-js의 고지가 들어 있습니다.
+licenses 폴더에는 Rust 의존성, Rust 표준 라이브러리, Unicode, pstack, Lucide, Marked, DOMPurify, PDF.js와 core-js의 고지가 들어 있습니다.

@@ -1,6 +1,20 @@
 'use strict';
 
 const cloudReselectMessage = '이전에 사용한 API 제공사는 더 이상 지원하지 않아요. 연결할 제공사를 다시 선택해 주세요.';
+const cloudPolicies = {
+  openrouter: ['https://openrouter.ai/terms', 'https://openrouter.ai/privacy'],
+  openai: ['https://openai.com/policies/services-agreement/', 'https://openai.com/policies/privacy-policy/'],
+  anthropic: ['https://www.anthropic.com/legal/commercial-terms', 'https://www.anthropic.com/legal/privacy'],
+};
+
+// A saved key, a remembered model or a change in another tab is never permission
+// to contact a provider. This approval lives only in the current page.
+let cloudAccess = null;
+function cloudConnectionPending() {
+  if (!status) return sessionProfile === 'openrouter';
+  return status.profile === 'openrouter' &&
+    (!cloudAccess || cloudAccess.provider !== status.provider || cloudAccess.keyRevision !== status.keyRevision);
+}
 
 function needsCloudProvider(info = status) {
   return info?.profile === 'openrouter' && info.provider === null;
@@ -76,7 +90,16 @@ function showKey() {
   choices.setAttribute('role', 'group');
   choices.setAttribute('aria-label', 'API 제공사');
   const host = element('div', undefined, 'cloud-host');
-  const terms = element('p', 'OpenRouter는 만 18세 이상만 이용할 수 있어요. 선택한 모델의 이용 조건도 확인하세요.', 'cloud-note');
+  const disclosure = element('div', undefined, 'cloud-disclosure');
+  const destination = element('div');
+  const age = element('div', 'OpenRouter는 만 18세 이상만 이용할 수 있어요. 선택한 모델의 이용 조건도 확인하세요.');
+  const links = ['이용약관', '개인정보처리방침'].map((text) => {
+    const link = element('a', text);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  });
+  disclosure.append(destination, age, links[0], ' · ', links[1]);
   const label = element('label');
   label.htmlFor = 'apiKey';
   const input = element('input');
@@ -97,8 +120,15 @@ function showKey() {
     '저장된 키를 확인하지 못했어요. 보안 저장소의 잠금과 접근 권한을 확인한 다음 비들을 다시 실행하세요.';
   const error = element('p', '', 'inline-error');
   error.setAttribute('role', 'alert');
-  const save = action('API 키 적용', null, 'Check', { className: 'primary', type: 'submit' });
+  const save = action('API 키 적용 및 연결', null, 'Check', { className: 'primary', type: 'submit' });
   save.dataset.do = 'key-save';
+  const browse = localButton('키 없이 공개 모델 목록 조회', () => {
+    if (keyUpdating || selected?.id !== 'openrouter' || selected.configured || provider !== selected.id) return;
+    if (status?.provider !== provider || status.keyRevision !== keyRevision) return showKey();
+    cloudAccess = { provider, keyRevision };
+    closeDialog();
+    showModels();
+  });
   const clear = localButton(
     '등록한 키 지우기',
     () => {
@@ -116,8 +146,10 @@ function showKey() {
       b.setAttribute('aria-pressed', String(b.value === selected?.id));
       b.disabled = keyUpdating;
     }
-    terms.hidden = selected?.id !== 'openrouter';
-    host.hidden = note.hidden = !selected;
+    age.hidden = selected?.id !== 'openrouter';
+    host.hidden = note.hidden = disclosure.hidden = !selected;
+    browse.hidden = provider !== 'openrouter' || selected?.id !== provider || selected.configured || !!input.value;
+    browse.disabled = keyUpdating;
     if (!selected) {
       input.disabled = remember.disabled = clear.disabled = save.disabled = true;
       clear.hidden = option.hidden = warning.hidden = true;
@@ -129,31 +161,39 @@ function showKey() {
     input.disabled = clear.disabled = keyUpdating;
     clear.hidden = !selected.configured;
     const useExisting = selected.configured && !input.value.trim();
-    save.disabled = keyUpdating || (useExisting && selected.id === provider);
+    const connected = selected.id === provider && !cloudConnectionPending();
+    save.disabled = keyUpdating || (useExisting && connected);
     save.lastChild.textContent = keyUpdating
       ? '적용 중…'
       : useExisting
-        ? selected.id === provider
+        ? connected
           ? '사용 중'
-          : selected.name + ' 사용'
-        : 'API 키 적용';
+          : '연결하고 모델 조회'
+        : 'API 키 적용 및 연결';
     input.placeholder = selected.configured ? '키를 변경할 때만 입력하세요' : selected.name + '에서 발급받은 키';
     label.textContent = selected.name + ' API 키';
     host.textContent = new URL(selected.base).hostname;
+    const router = selected.id === 'openrouter';
+    destination.textContent =
+      '연결하면 ' + selected.name + '에 모델 목록을 요청해요. ' +
+      (router ? '조회 시 IP 주소가 전달돼요. API 키는 질문이나 진단을 요청할 때만 보내요. ' : '조회 시 IP 주소와 API 키가 전달돼요. ') +
+      '질문을 보내면 ' + (router ? 'OpenRouter와 모델 제공사가 ' : selected.name + '에서 ') +
+      '질문·이전 대화·첨부 내용·도구 결과를 처리할 수 있고 비용이 발생할 수 있어요.';
+    links.forEach((link, i) => { link.href = cloudPolicies[selected.id][i]; });
     warning.hidden = !selected.readFailed;
     option.hidden = !keyStore || selected.source === 'saved' || useExisting;
     remember.disabled = keyUpdating;
     if (selected.source === 'saved') {
-      note.textContent = keyStore + '에 저장되어 있어요. 새 키를 적용하면 기존 키가 교체돼요.';
+      note.textContent = keyStore + '에 저장되어 있어요. 새 키를 적용하면 기존 키가 교체돼요. 앱 삭제 전 ‘등록한 키 지우기’로 삭제하세요.';
     } else if (useExisting) {
       note.textContent =
         selected.source === 'environment'
           ? selected.env + ' 환경 변수에서 불러왔어요. 여기서 지워도 환경 변수는 유지돼요.'
-          : '이번 실행에서만 사용 중이에요.';
+          : '이번 실행에서만 사용 중이에요. ‘등록한 키 지우기’로 삭제할 수 있어요.';
     } else if (keyStore && remember.checked) {
-      note.textContent = '다음 실행부터 키를 자동으로 불러와요.';
+      note.textContent = '다음 실행부터 키를 불러와요. 앱 삭제 전 ‘등록한 키 지우기’로 삭제하세요.';
     } else {
-      note.textContent = '이번 실행에서만 사용해요. 앱을 종료하면 입력한 키가 지워져요.';
+      note.textContent = '이번 실행에서만 사용해요. ‘등록한 키 지우기’를 누르거나 앱을 종료하면 입력한 키가 지워져요.';
     }
   }
 
@@ -170,7 +210,7 @@ function showKey() {
     });
     b.value = entry.id;
     const state = entry.configured
-      ? entry.id === provider
+      ? entry.id === provider && !cloudConnectionPending()
         ? '사용 중'
         : entry.source === 'saved'
           ? '저장됨'
@@ -191,10 +231,13 @@ function showKey() {
     renderControls();
     try {
       const persist = key ? selected.source === 'saved' || remember.checked : undefined;
-      const data = await request(
-        'key',
-        JSON.stringify({ provider: selected.id, keyRevision, key, remember: persist })
-      );
+      const reuse = key === undefined && selected.id === provider;
+      const data = reuse
+        ? await request('status')
+        : await request('key', JSON.stringify({ provider: selected.id, keyRevision, key, remember: persist }));
+      if (key !== '' && (data.provider !== selected.id || (reuse && data.keyRevision !== keyRevision)))
+        throw apiError('다른 창에서 API 연결이 바뀌었어요. 연결 관리를 다시 열어 주세요.');
+      cloudAccess = key === '' ? null : { provider: selected.id, keyRevision: data.keyRevision };
       const current = content.contains(form);
       if (current) closeDialog();
       await loadStatus(data);
@@ -237,15 +280,17 @@ function showKey() {
   form.append(
     element('p', selected ? '제공사를 선택하고 해당 서비스에서 발급받은 본인의 API 키를 사용하세요.' : cloudReselectMessage),
     choices,
-    terms,
+    disclosure,
     label,
     host,
     input,
     option,
     note,
+    element('p', storageNotice, 'diagnostic-notice'),
     warning,
     error,
     save,
+    browse,
     clear
   );
   openDialog('Vibdle API · 연결 관리', [form]);

@@ -1,6 +1,6 @@
 # Vibdle by Raphiser
 
-**한국어** · [English](README.en.md)
+**한국어** · [English](README.en.md) · [데이터 저장·전송·삭제](PRIVACY.md) · [보안 문제 신고](https://github.com/Raphiser/Vibdle/security/policy)
 
 <img src="ui/app-icon.png" alt="Vibdle 앱 아이콘" width="72" height="72">
 
@@ -121,7 +121,7 @@ Vibdle(비들)은 Rust 기반 생성형 AI 도구다. **Vibdle Local**은 PC 또
 
 Vibdle은 독립적인 오픈소스 프로젝트다. API 키와 모델을 제공하거나 요청을 중계하지 않는다. 선택한 서비스의 약관, 요금, 입력 데이터 처리 방침을 먼저 확인한다. MIT 라이선스는 외부 서비스 이용 권한을 부여하지 않는다.
 
-- [OpenRouter](https://openrouter.ai/terms)는 만 18세 이상이 이용할 수 있다. 키 없이도 첫 실행 시 공개 모델 목록을 조회할 수 있다. 선택한 모델의 제공사 약관과 데이터 처리 조건도 확인한다.
+- [OpenRouter](https://openrouter.ai/terms)는 만 18세 이상이 이용할 수 있다. 현재 제공사가 OpenRouter이고 키가 미등록이면 **키 없이 공개 모델 목록 조회**를 누를 수 있다. 이때 접속 IP가 전달된다. 선택한 모델의 제공사 약관과 데이터 처리 조건도 확인한다.
 - [OpenAI](https://openai.com/policies/services-agreement/)와 [Anthropic](https://www.anthropic.com/legal/commercial-terms)은 각 서비스에 직접 연결한다. 사용 권한이 있는 본인 키만 사용한다.
 - 외부로 전송해도 되는 자료만 입력한다. 개인정보나 비밀 정보는 제외한다. 생성형 AI의 답변에는 오류가 있을 수 있으므로 사용 전에 검토한다.
 
@@ -129,14 +129,16 @@ Vibdle은 독립적인 오픈소스 프로젝트다. API 키와 모델을 제공
 
 Apple Silicon Mac에서 `dist/Vibdle-API-macOS-arm64.zip`을 풀고 **Vibdle API.command**를 실행한다. 이 작업 폴더에서도 같은 파일을 실행할 수 있다. 실행 파일과 옆의 `dist` 폴더를 함께 둔다.
 
-1. **API 선택 및 키 등록**에서 OpenRouter, OpenAI, Anthropic 중 한 곳을 고른다. 처음에는 **OpenRouter**가 선택된다. OpenAI나 Anthropic을 선택하면 해당 제공사에 직접 연결한다. 다음 실행부터는 마지막으로 선택한 제공사와 모델을 자동으로 불러온다.
-2. 선택한 제공사의 키를 입력하고 **macOS 키체인에 저장**이 체크된 상태에서 **API 키 적용**을 누른다. 다음 실행부터 같은 Mac 계정에서 자동으로 불러온다. 이번에만 쓸 키는 저장 체크를 해제한다. 기존 버전에서 메모리에만 보관했던 키는 새 버전에서 한 번 등록한다.
+1. **API 선택 및 키 등록**에서 OpenRouter, OpenAI, Anthropic 중 한 곳을 고른다. 처음에는 **OpenRouter**가 선택된다. 접속 주소와 약관, 개인정보처리방침, 비용을 확인한다. 시작·새로고침·제공사 선택만으로 모델 목록을 요청하지 않는다. 마지막 제공사와 모델을 복원해도 연결은 다시 확인한다.
+2. 선택한 제공사의 키를 입력하고 **macOS 키체인에 저장**이 체크된 상태에서 **API 키 적용 및 연결**을 누른다. 이미 등록했다면 **연결하고 모델 조회**를 누른다. OpenAI와 Anthropic은 목록 조회에 키를 보내고 OpenRouter 공개 목록에는 키를 보내지 않는다. 다음 실행부터 같은 Mac 계정에서 자동으로 불러온다. 이번에만 쓸 키는 저장 체크를 해제한다. 기존 버전에서 메모리에만 보관했던 키는 새 버전에서 한 번 등록한다.
 3. 기본 모델을 유지하거나 목록에서 대화 모델을 고른다. OpenRouter의 공개 목록은 키 없이도 볼 수 있다. 모델별로 도구·이미지 지원 여부와 출력 한도가 다르다.
 4. **메뉴 열기 → API 연결 관리**에서 다른 키를 등록하거나 저장한 제공사로 전환한다. 새 키를 입력해 적용하면 해당 제공사의 저장된 키만 교체한다. **등록한 키 지우기**를 누르고 확인하면 이 기기의 저장 항목도 삭제한다. 제공사가 발급한 키 자체를 폐기하려면 제공사에서 별도로 처리한다.
 
 화면 상단에서 현재 제공사와 모델을 확인하고, 눌러서 모델을 바꿀 수 있다. 제공사별 마지막 모델을 각각 기억하므로 다른 제공사로 전환했다가 돌아와도 이전 모델이 선택된다. 직접 입력한 모델 ID도 유지된다. 목록에서 선택했던 모델이 사라진 경우에는 다른 모델을 선택하라는 안내가 나온다. 키가 없으면 마지막 제공사를 유지한 채 키 등록을 안내한다.
 
 선택 정보는 `~/.vibdle/openrouter/cloud-selection-v1.json`에 저장한다. 이 파일에는 제공사와 모델 ID, 직접 입력 여부만 담긴다. `VIBDLE_CONFIG_DIR`을 설정하면 그 경로 아래의 `openrouter` 폴더를 쓴다.
+
+CLI에서 모델 조회나 생성을 명령하면 해당 제공사에 연결하므로 실행 전에 대상을 확인한다. 외부 연결과 AI 생성 안내는 표준 오류로 출력한다. 화면과 대화 내보내기에서는 AI가 생성한 답변을 표시한다. 개별 생성 문서는 파일명에 `AI생성`을 넣어 마크다운 본문과 코드·표를 그대로 유지한다.
 
 ### API 키 보관
 
@@ -234,7 +236,9 @@ CLI에서는 `VIBDLE_LANGUAGE=auto`(기본) 또는 `VIBDLE_LANGUAGE=ko-en`을 �
 
 Apple Silicon Mac에서는 `dist/Vibdle-Local-macOS-arm64.zip`을 풀고 **Vibdle Local.command**를 연다. Windows에서는 [Windows x64 설치 파일](#windows-x64-설치)을 사용한다. 단일 서버는 **사내 AI 연결**에서 설정한다. 관리자는 `VIBDLE_LOCAL_BASE_URL`과 `VIBDLE_DEFAULT_MODEL`을 배포 환경에 지정할 수 있다. 모델 목록에 있는 ID만 기본값으로 적용된다. 연결이 끊기면 **담당자에게 전달할 오류 복사**로 주소, 키, 문서가 빠진 증상만 복사할 수 있다. 여러 서버는 **고급 설정 → 폐쇄망 LLM 서버 관리**에서 다음 순서로 설정한다.
 
-1. 기본 서버 행을 폐쇄망 서버 정보로 바꾸고 **서버 추가**로 최대 16대까지 등록한다. 주소는 `http://10.0.0.10:8000/v1`처럼 입력한다. 키가 필요하면 해당 행에만 입력한다.
+**인증 키 보호**를 위해 다른 PC는 신뢰할 수 있는 인증서가 있는 HTTPS 주소를 사용한다. Local 모델과 REST·MCP 도구는 루프백 밖으로 키를 보내는 HTTP 요청을 차단한다. 인증 없는 사설망 HTTP도 질문·첨부 내용·응답이 암호화되지 않는다. 같은 기기의 루프백에서는 HTTP를 쓸 수 있다.
+
+1. 기본 서버 행을 폐쇄망 서버 정보로 바꾸고 **서버 추가**로 최대 16대까지 등록한다. 주소는 `https://llm.intranet.example:8000/v1`처럼 입력한다. 키가 필요하면 해당 행에만 입력한다.
 2. **연결 및 부하 확인**으로 서버별 모델 목록과 부하를 확인한다. 모델이 하나인 서버는 자동으로 후보가 된다. 여러 모델을 제공하는 서버는 자동 선택용 모델 ID를 지정해야 자동 선택에 참여한다.
 3. **저장** 후 **고급 설정 → 모델 선택**에서 **여유 서버 자동 선택**을 사용하면 요청마다 다른 모델이 선택될 수 있다. 특정 모델 ID를 선택하면 그 ID를 제공하는 서버에만 분산한다. 실제 응답을 처리한 모델과 서버는 답변 아래 **실행 정보**에서 확인한다. CLI의 자동 선택 ID는 `@vibdle-auto`다.
 
@@ -298,9 +302,19 @@ MCP는 stdio와 Streamable HTTP, 스킬은 직접 작성과 SKILL.md 가져오�
 
 명령 창에서 `Ctrl+C`로 종료한다. Windows의 **설치된 앱**에서 제거해도 `%LOCALAPPDATA%\Vibdle` 아래에 Local의 `local`, API의 `openrouter` 설정과 대화가 남는다. `VIBDLE_CONFIG_DIR`로 상위 폴더를 바꿀 수 있다. 저장한 API 키 삭제는 제거 전에 **API 연결 관리**에서 진행한다.
 
+## 배포 파일 검증
+
+v0.1.1 Beta부터 태그에서 빌드한 4개 파일과 브라우저 검사를 모두 통과하면 SHA256SUMS.txt를 만들고 [GitHub에 원본 4개와 체크섬 파일의 빌드 출처를 증명](https://github.com/Raphiser/Vibdle/attestations)한다. 내려받은 폴더에서 GitHub CLI로 확인한다. 설치 파일도 같은 명령의 파일명을 바꿔 확인할 수 있다. 다른 버전은 해당 릴리스 태그를 사용한다.
+
+```sh
+gh attestation verify SHA256SUMS.txt -R Raphiser/Vibdle --source-ref refs/tags/v0.1.1-beta --signer-workflow Raphiser/Vibdle/.github/workflows/windows.yml
+```
+
+macOS에서는 `shasum -a 256 파일명`, Windows PowerShell에서는 `Get-FileHash -Algorithm SHA256 파일명`으로 계산한 값을 검증된 목록의 해당 행과 대조한다. Windows 게시자 서명과 macOS Developer ID 서명·Apple 공증은 적용하지 않았다.
+
 ## Windows 빌드 및 테스트
 
-`main` 푸시, 풀 리퀘스트 또는 **Actions → Windows → Run workflow**로 실행한다. 같은 커밋의 브라우저 회귀 검사 통과 후 Windows x64에서 두 작업이 별도로 빌드된다. 각 작업은 Rust 테스트와 정적 C 런타임 빌드를 거쳐 Inno Setup으로 설치 파일을 생성한다. 한글과 공백이 있는 경로에 설치하고 고지 원문, 바로가기, 브라우저 실행, 제거 후 설정 보존을 검사한다. Local은 모의 서버로 한글 질문과 저장·복원을, API는 실제 API 키 없이 초기 화면을 확인한다.
+`main` 푸시, 풀 리퀘스트 또는 **Actions → Vibdle builds → Run workflow**로 실행한다. 같은 커밋에서 브라우저 회귀 검사, Apple Silicon 패키징, Windows x64 두 프로필의 빌드를 병렬로 진행한다. 각 작업은 Rust 테스트와 정적 C 런타임 빌드를 거쳐 Inno Setup으로 설치 파일을 생성한다. 한글과 공백이 있는 경로에 설치하고 고지 원문, 바로가기, 브라우저 실행, 제거 후 설정 보존을 검사한다. Local은 모의 서버로 한글 질문과 저장·복원을, API는 실제 API 키 없이 초기 화면을 확인한다.
 
 수동 빌드에는 Rust stable과 `rust-docs`, MSVC x64 도구, Python 3.9 이상, PowerShell 7.4 이상과 Inno Setup 6이 필요하다. Local은 Cargo에 `--no-default-features`, API는 `--features=cloud`를 전달한다. 두 프로필 모두 빌드 직후 `packaging/windows/package.ps1` 및 `smoke-test.ps1`에 같은 `-Profile local` 또는 `-Profile api`를 지정하고 프로필별 출력 폴더를 사용한다. [전체 명령과 테스트 준비](.github/workflows/windows.yml)를 참고한다.
 
@@ -329,7 +343,7 @@ Vibdle 자체 코드와 문서는 [MIT 라이선스](LICENSE)로 제공한다. p
 
 Vibdle은 독립 오픈소스 프로젝트다. 앱 아이콘과 Fold 마스코트는 이 프로젝트를 위해 AI로 생성한 시안을 바탕으로 만들었다. 외부 서비스 이름은 연결 대상을 설명하기 위해 사용한다.
 
-macOS ZIP과 Windows 설치 파일 모두 각 프로필에 해당하는 고지를 포함한다. `licenses/THIRD-PARTY-NOTICES.txt`는 해당 타깃 및 기능의 `Cargo.lock` 일반·빌드 의존성에서 수집한다. `licenses/RUST-STANDARD-LIBRARY-COPYRIGHT.html`은 빌드 도구의 `rust-docs`에서 가져온다. 빌드 시 이 구성 요소가 없으면 `rustup component add rust-docs`로 설치한다.
+macOS ZIP과 Windows 설치 파일 모두 각 프로필에 해당하는 고지를 포함한다. `licenses/THIRD-PARTY-NOTICES.txt`는 해당 타깃 및 기능의 `Cargo.lock` 일반·빌드 의존성에서 수집한다. 여기에 `unicode-script` 0.5.9가 쓰는 Unicode 18.0.0 데이터의 [Unicode License v3](https://www.unicode.org/license.txt)도 포함한다. `licenses/RUST-STANDARD-LIBRARY-COPYRIGHT.html`은 빌드 도구의 `rust-docs`에서 가져온다. 빌드 시 이 구성 요소가 없으면 `rustup component add rust-docs`로 설치한다.
 
 자체 MIT 원문은 Mac의 `LICENSE`, Windows 설치 폴더의 `LICENSE.txt`에 있다. pstack, Lucide·Feather, [브라우저 라이브러리](ui/vendor/README.md)와 PDF.js에 포함된 [core-js 3.51.0](ui/vendor/core-js-LICENSE.txt)의 고지는 Mac의 `skills/vibdle-core`, `ui`, `ui/vendor`와 Windows의 `licenses`에 있다.
 

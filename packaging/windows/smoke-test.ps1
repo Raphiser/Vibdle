@@ -54,6 +54,7 @@ $repository = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $notices = Join-Path (Split-Path -Parent $installer) 'notices'
 $licenseSources = @{
     'quick-start.ko.txt' = (Join-Path $PSScriptRoot $guide)
+    'PRIVACY.md' = (Join-Path $repository 'PRIVACY.md')
     'LICENSE.txt' = (Join-Path $repository 'LICENSE')
     'licenses\PSTACK-LICENSE.txt' = (Join-Path $repository 'skills\vibdle-core\PSTACK-LICENSE.txt')
     'licenses\lucide-LICENSE.txt' = (Join-Path $repository 'ui\lucide-LICENSE.txt')

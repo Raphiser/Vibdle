@@ -83,6 +83,9 @@ async function check(browser, restored = false) {
       if (target === 'api/models') {
         const { provider, revision } = await getStatus();
         catalogues.push(provider);
+        const destination = req.postDataJSON();
+        if (destination?.provider !== provider || destination.keyRevision !== revision)
+          errors.push('Model request was not pinned to the approved provider and key revision');
         const models =
           restored === 'missing' ? ['unrelated-replacement'] : [provider + '-test', provider + '-example'];
         return route.fulfill({ json: { models, keyRevision: revision } });
@@ -106,7 +109,7 @@ async function check(browser, restored = false) {
         await q('#connection').click();
         // A restored chat hides the welcome panel. When no key is configured,
         // the connection button opens the manager directly.
-        if ((await getStatus()).ready !== 'key') await q('#modelResults [data-do=key]').click();
+        if (!['key', 'connect'].includes((await getStatus()).ready)) await q('#modelResults [data-do=key]').click();
       }
       await q('#apiKey').waitFor();
       assert.equal(await q('#modalTitle').textContent(), 'Vibdle API · 연결 관리');
@@ -132,11 +135,12 @@ async function check(browser, restored = false) {
     };
     if (retired) await page.addInitScript(() => sessionStorage.setItem('vibdle.model.openrouter', 'stale-tab-model'));
     await page.goto(url);
-    // A status response can precede history loading and the restored catalogue.
     await page.waitForFunction(() => sessionProfile === 'openrouter');
-    if (restored && !retired) await page.waitForFunction(() => catalogLoaded || !!catalogError);
+    await page.evaluate(() => loadStatus());
     await waitReady();
-    const current = await getStatus();
+    assert.deepEqual(catalogues, [], 'Opening the app or refreshing status must not contact a provider');
+    assert.equal(sends.length, initialSends);
+    let current = await getStatus();
     assert.equal(await page.title(), 'Vibdle by Raphiser · API · ' + (names[current.provider] || '제공사 선택'));
     assert.deepEqual(
       await page.evaluate(() => Object.fromEntries(status.providers.map(({ id, name }) => [id, name]))),
@@ -177,12 +181,76 @@ async function check(browser, restored = false) {
       console.log('PASS retired provider waits for explicit selection before loading a catalogue');
       return;
     }
+    if (restored) {
+      assert.equal(current.ready, 'connect');
+      await q('#prompt').fill('연결 전 초안');
+      await q('#send').click();
+      await q('#apiKey').waitFor();
+      await page.keyboard.press('Escape');
+      await q('.cloud-form').waitFor({ state: 'hidden' });
+      assert.equal(await q('#prompt').inputValue(), '연결 전 초안');
+      await openManager();
+      assert.deepEqual(catalogues, []);
+      assert.equal(sends.length, initialSends);
+      await q('[data-do=key-save]').click();
+      await q('.cloud-form').waitFor({ state: 'hidden' });
+      await waitReady();
+      assert.deepEqual(catalogues, ['anthropic']);
+      assert.equal(sends.length, initialSends);
+      current = await getStatus();
+    } else {
+      await openManager();
+      await choice('anthropic').click();
+      await choice('openrouter').click();
+      assert.deepEqual(catalogues, []);
+      await page.getByRole('button', { name: '키 없이 공개 모델 목록 조회' }).click();
+      await q('#modelResults [data-do=model-choose]').first().waitFor();
+      assert.deepEqual(catalogues, ['openrouter']);
+      assert.equal((await getStatus()).configured, false);
+      await page.keyboard.press('Escape');
+      console.log('PASS offline startup and explicit public model discovery');
+    }
     if (restored === 'missing') {
       assert.equal(current.ready, 'choose');
       assert.equal(current.provider, 'anthropic');
       assert.match(await q('#modeHelp').innerText(), /anthropic-example/);
       assert.notEqual(current.model, 'unrelated-replacement');
+      // Another tab changes the active provider. Refocusing cannot grant permission for that destination.
+      await page.evaluate(async () => {
+        await request('key', JSON.stringify({ provider: 'openai', keyRevision: status.keyRevision }));
+        window.dispatchEvent(new Event('focus'));
+      });
+      await page.waitForFunction(() => status.provider === 'openai');
+      await waitReady();
+      assert.equal((await getStatus()).ready, 'connect');
+      assert.deepEqual(catalogues, ['anthropic']);
+      // A manual model survives reload but cannot bypass connection confirmation.
+      await page.evaluate(async () => {
+        const { provider, keyRevision, lastModel } =
+          await request('key', JSON.stringify({ provider: 'anthropic', keyRevision: status.keyRevision }));
+        await request('selection', JSON.stringify({ provider, keyRevision, model: { ...lastModel, manual: true } }));
+      });
+      await page.reload();
+      await page.waitForFunction(() => sessionProfile === 'openrouter' && manualModel === 'anthropic-example');
+      await waitReady();
+      assert.equal((await getStatus()).ready, 'connect');
+      const otherSuggestions = page.getByRole('button', { name: '다른 AI 제안', exact: true });
+      if (!(await otherSuggestions.isVisible())) await q('.next-more summary').click();
+      await otherSuggestions.click();
+      await q('#modal').waitFor();
+      assert.equal(await q('#modalTitle').innerText(), 'Vibdle API · 연결 관리');
+      await page.keyboard.press('Escape');
+      await q('#modal').waitFor({ state: 'hidden' });
+      await q('#prompt').fill('직접 입력 모델로 요청');
+      await q('#send').click();
+      await q('.cloud-form').waitFor();
+      assert.deepEqual(catalogues, ['anthropic']);
+      assert.equal(sends.length, initialSends);
+      await page.evaluate(() => request('selection', JSON.stringify({
+        provider: status.provider, keyRevision: status.keyRevision, model: { id: model, manual: false },
+      })));
       assert.deepEqual(errors, []);
+      console.log('PASS refocusing after a provider switch and reloading a manual model both require confirmation');
       console.log('PASS missing model prompts for selection without choosing a replacement');
       return;
     }

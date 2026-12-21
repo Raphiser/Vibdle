@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 비공개 보안 신고 / Report a vulnerability privately
+    url: https://github.com/Raphiser/Vibdle/security/advisories/new
+    about: 키 노출이나 의도하지 않은 외부 전송은 비공개로 신고하세요. 실제 키를 첨부하지 마세요.

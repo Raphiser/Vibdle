@@ -1,0 +1,21 @@
+name: 기능 제안 / Feature request
+description: 사용 중 불편한 점이나 개선 아이디어를 알려 주세요.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        공개 게시물입니다. 실명, 이메일, 키, 로그, 내부 주소, 설정 파일, 대화나 문서 원본을 올리지 마세요.
+        This report is public. Use synthetic examples and [report security problems privately](https://github.com/Raphiser/Vibdle/security/advisories/new).
+  - type: textarea
+    id: request
+    attributes:
+      label: 하려는 일과 원하는 동작 / Use case and proposed change
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 공개 전 확인 / Privacy check
+      options:
+        - label: 키와 개인정보, 내부 자료를 제외했습니다. I removed secrets and personal or private data.
+          required: true

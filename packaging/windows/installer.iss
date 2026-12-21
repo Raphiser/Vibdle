@@ -59,6 +59,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Source: "{#EnginePath}"; DestDir: "{app}"; DestName: "vibdle.exe"; Flags: ignoreversion
 Source: "vibdle.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#GuideSource}"; DestDir: "{app}"; DestName: "quick-start.ko.txt"; Flags: ignoreversion
+Source: "..\..\PRIVACY.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 Source: "..\..\skills\vibdle-core\PSTACK-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion
 Source: "..\..\ui\vendor\*-LICENSE.txt"; DestDir: "{app}\licenses"; Flags: ignoreversion

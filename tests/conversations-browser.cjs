@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { chromium } = require('playwright');
+const connectOpenRouter = require('./connect-openrouter.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
@@ -60,6 +61,7 @@ async function start(browser, profile, check) {
       return route.continue();
     });
     await p.goto(url);
+    if (profile === 'api') await connectOpenRouter(p);
     await p.waitForFunction(
       () => !!status && !harnessBusy && !catalogLoading && !operation && connectionState() === 'ready'
     );

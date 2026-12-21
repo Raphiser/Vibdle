@@ -50,12 +50,29 @@ fn usage() {
 
 #[cfg(feature = "cloud")]
 fn cloud_client(service: Cloud, list_only: bool) -> Result<Provider> {
+    let terms = match service {
+        Cloud::OpenRouter => "https://openrouter.ai/terms",
+        Cloud::OpenAI => "https://openai.com/policies/services-agreement/",
+        Cloud::Anthropic => "https://www.anthropic.com/legal/commercial-terms",
+    };
+    eprintln!("Vibdle API · {} · 이용약관 {terms}", service.name());
+    if service == Cloud::OpenRouter {
+        eprintln!(
+            "OpenRouter는 만 18세 이상만 이용할 수 있습니다. 모델 제공사의 약관도 확인하세요."
+        );
+    }
     eprintln!(
-        "Vibdle API · {} · 공개 자료만 사용하세요. 모델 호출은 비용이 발생할 수 있습니다.",
-        service.name()
+        "외부 연결 시 IP 주소 등 접속 정보가 전송됩니다. 연결 주소 {}",
+        service.base()
     );
     if list_only && service == Cloud::OpenRouter {
+        eprintln!("API 키 없이 공개 모델 목록만 조회합니다.");
         return service.connect(None);
+    }
+    if !list_only {
+        eprintln!(
+            "모델 호출 시 질문과 대화 맥락이 외부로 전송될 수 있고 비용이 발생할 수 있습니다. 공개 자료만 사용하세요."
+        );
     }
     // An explicit CLI environment overrides the saved account for this run.
     if let Some(key) = service.environment_key() {
@@ -156,6 +173,12 @@ fn run() -> Result<()> {
     ) {
         usage();
         return Err("알 수 없는 명령입니다.".into());
+    }
+    if matches!(
+        command.as_str(),
+        "chat" | "ask" | "work" | "deep" | "agents"
+    ) {
+        eprintln!("생성형 AI가 답변을 작성합니다. 중요한 내용은 원문과 대조하세요.");
     }
     // Interactive API chat shares the launcher's preference. Keep the
     // destination of noninteractive scripts independent of UI selections.
@@ -494,7 +517,7 @@ fn run() -> Result<()> {
                             continue;
                         }
                     };
-                    println!("Vibdle > {added}");
+                    println!("Vibdle · AI 생성 > {added}");
                     (
                         pending.prompt.clone(),
                         pending.reply.clone() + &added,
@@ -504,7 +527,7 @@ fn run() -> Result<()> {
                 } else {
                     let (reply, assigned, truncated) =
                         generate(&history.complete, &prompt, &model)?;
-                    println!("Vibdle > {reply}");
+                    println!("Vibdle · AI 생성 > {reply}");
                     (prompt, reply, assigned, truncated)
                 };
                 if let Some(store) = &mut archive

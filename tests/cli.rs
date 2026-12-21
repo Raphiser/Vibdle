@@ -165,10 +165,22 @@ fn partial_cli_reply_is_printed_with_notice() {
 
 #[test]
 fn cloud_cli_selects_only_its_own_credentials() {
-    for (provider, key) in [
-        ("openrouter", "OPENROUTER_API_KEY"),
-        ("openai", "OPENAI_API_KEY"),
-        ("anthropic", "ANTHROPIC_API_KEY"),
+    for (provider, key, terms) in [
+        (
+            "openrouter",
+            "OPENROUTER_API_KEY",
+            "https://openrouter.ai/terms",
+        ),
+        (
+            "openai",
+            "OPENAI_API_KEY",
+            "https://openai.com/policies/services-agreement/",
+        ),
+        (
+            "anthropic",
+            "ANTHROPIC_API_KEY",
+            "https://www.anthropic.com/legal/commercial-terms",
+        ),
     ] {
         let out = cli()
             .args(["api", provider, "ask", "test", "hello"])
@@ -177,6 +189,13 @@ fn cloud_cli_selects_only_its_own_credentials() {
             .unwrap();
         assert!(!out.status.success());
         let err = String::from_utf8_lossy(&out.stderr);
+        if cfg!(feature = "cloud") {
+            let (notice, _) = err.split_once(key).unwrap();
+            assert!(notice.contains(terms), "{err}");
+            assert!(notice.contains("IP 주소"), "{err}");
+            assert!(notice.contains("외부") && notice.contains("비용"), "{err}");
+            assert_eq!(notice.contains("만 18세 이상"), provider == "openrouter");
+        }
         assert!(
             err.contains(if cfg!(feature = "cloud") {
                 key
@@ -257,6 +276,14 @@ fn run_model(args: &[&str], input: &str, budget: u32, lengths: &[bool]) -> Vec<V
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.matches("생성형 AI").count(), 1, "{stderr}");
+    if args[0] == "ask" {
+        assert_eq!(stdout.trim(), "응답0");
+    } else if args[0] == "chat" {
+        assert_eq!(stdout.matches("AI 생성").count(), lengths.len());
+    }
     calls
 }
 

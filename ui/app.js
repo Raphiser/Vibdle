@@ -19,6 +19,8 @@ const themeKey = 'vibdle_theme';
 const themeCookie = live && location.hostname === '127.0.0.1';
 const maxTasks = 32;
 const AUTO_SERVER = '@vibdle-auto';
+const storageNotice = '대화와 개인 기록은 이 기기에 암호화 없이 저장돼요. 앱을 제거해도 남아요. 삭제 방법은 설치 폴더의 PRIVACY.md를 확인하세요.';
+const transportNotice = 'HTTP로 보내는 내용은 암호화되지 않아요. 다른 기기로 인증 키를 보낼 때는 HTTPS가 필요해요.';
 const migrateModelId = (id) => (id === '@rizz-auto' ? AUTO_SERVER : id);
 const maxPromptBytes = 65_536;
 const maxBodyBytes = 1_048_576;
@@ -511,6 +513,7 @@ function resultDetails(container, entry, item, index) {
 }
 
 async function readChat(body, stream, onFrame, kind = 'chat') {
+  if (cloudConnectionPending()) throw apiError('먼저 API 연결을 확인해 주세요.');
   if (!stream && kind === 'chat') return request('chat', body);
   const endpoint = kind === 'deep' ? 'deep' : kind === 'work' ? 'work' : 'chat';
   const response = await fetch('/api/' + endpoint + (stream ? '/stream' : ''), {
@@ -695,6 +698,8 @@ function apiError(message) {
 
 async function request(path, body) {
   if (!live || !token || token === '__VIBDLE_TOKEN__') throw apiError('Vibdle 엔진에서 워크스페이스를 열어주세요.');
+  if (cloudConnectionPending() && ['models', 'chat', 'agents', 'probe', 'diagnose'].includes(path))
+    throw apiError('먼저 API 연결을 확인해 주세요.');
   const headers = { 'X-Vibdle-Token': token };
   const options = { headers, cache: 'no-store', credentials: 'same-origin' };
   if (body && (path === 'agents' || path === 'chat')) options.signal = operation?.controller?.signal;
@@ -804,7 +809,7 @@ window.addEventListener('focus', () => {
 });
 
 async function loadModels(force = false) {
-  if (needsCloudProvider()) return;
+  if (!status || cloudConnectionPending()) return;
   if (catalogLoading && !force) return;
   if (status?.provider && status.provider !== 'openrouter' && !status.keyConfigured) return;
   const revision = ++catalogRevision;
@@ -815,7 +820,7 @@ async function loadModels(force = false) {
   }
   updateModelDialog();
   try {
-    const data = await request('models');
+    const data = await request('models', status.profile === 'openrouter' ? JSON.stringify(cloudAccess) : undefined);
     if (revision !== catalogRevision) return;
     if (data.keyRevision !== undefined && data.keyRevision !== status?.keyRevision) {
       catalogLoading = false;
@@ -838,6 +843,10 @@ async function loadModels(force = false) {
   } catch (error) {
     if (revision === catalogRevision) {
       catalogError = error.message;
+      if (error.httpStatus === 409 && status?.profile === 'openrouter') {
+        cloudAccess = null;
+        void loadStatus();
+      }
       if (error.engineOffline) {
         catalogLoaded = false;
         status = null;
@@ -977,6 +986,7 @@ function entryElements(entry) {
     );
   if (entry.fileNames?.length) bubble.append(element('div', entry.fileNames.join(' · '), 'attached-names'));
   const header = assistantHeader(showTechnical ? entry.route?.model || entry.model : '');
+  if (entry.pending || Turns.hasGeneratedReply(entry)) header.append(element('span', 'AI 생성', 'mode-label'));
   if (showTechnical && entry.route) header.append(element('span', entry.route.server, 'mode-label'));
   header.append(
     element('span', entry.deep && entry.kind === 'work' ? '원문 대조 추가' : labels[entry.kind] || '', 'mode-label')
@@ -1203,7 +1213,7 @@ function ensureReady() {
     showSettings();
     return false;
   }
-  if (status.profile === 'openrouter' && (needsCloudProvider() || !status.keyConfigured)) {
+  if (status.profile === 'openrouter' && (cloudConnectionPending() || !status.keyConfigured)) {
     showKey();
     return false;
   }
@@ -2111,7 +2121,7 @@ async function showServers() {
   pane.prepend(
     element(
       'p',
-      '담당자에게 받은 서버 주소를 입력하세요. 주소는 /v1로 끝나야 해요. 인증이 필요할 때만 API 키를 입력하세요.'
+      '서버 주소는 /v1로 끝나야 해요. ' + transportNotice + ' ' + storageNotice
     )
   );
   openDialog('사내 AI 연결 · 폐쇄망 LLM 서버', [pane], true);
@@ -2136,7 +2146,7 @@ async function showServers() {
       return input;
     }
     const name = field('서버 이름', spec.name, '예시 · 추론 서버 A');
-    const url = field('서버 주소', spec.url, 'http://10.0.0.1:8000/v1', 'url');
+    const url = field('서버 주소', spec.url, 'https://10.0.0.1:8000/v1', 'url');
     const target = field('자동 선택용 모델 ID', spec.model, '모델이 하나면 생략');
     const key = field(
       'API 키',
@@ -2277,7 +2287,7 @@ async function showServers() {
 }
 
 function showModels() {
-  if (needsCloudProvider()) return showKey();
+  if (cloudConnectionPending()) return showKey();
   const fromDiagnostics = Boolean($('probePane'));
   const help = element('p', '목록에서 사용할 모델을 선택하세요. 방향키로 이동한 뒤 Enter로 선택할 수 있어요.');
   const form = element('form');

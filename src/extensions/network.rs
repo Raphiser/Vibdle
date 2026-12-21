@@ -63,6 +63,7 @@ impl Endpoint {
                 "폐쇄망은 사설 IP와 루프백, Vibdle API는 외부 HTTPS와 루프백만 허용됩니다.".into(),
             );
         }
+        crate::provider::check_transport(&url, &addrs, !self.key_env.is_empty())?;
         let mut headers = HeaderMap::new();
         if !self.key_env.is_empty() {
             let suffix = self

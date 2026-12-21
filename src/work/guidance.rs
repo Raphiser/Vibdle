@@ -955,9 +955,10 @@ mod tests {
         let policy = crate::language::Options::default().resolve("한글", &[]);
         let history = [json!({"role":"user","content":"종이접기 연습"})];
         let raw = r#"```json
-{"options":["종이 접기 연습","나비 날개 그리기","@tool.read","\u0024hidden","메일 발송","010 1222 3333","나비 날개 색 고르기","나비날개 색 고르기","비행 거리 비교"]}}
-```"#;
-        let proposed = validated(parse_proposals(raw, false).unwrap(), policy).unwrap();
+{"options":["종이 접기 연습","나비 날개 그리기","@tool.read","\u0024hidden","메일 발송","{contact}","나비 날개 색 고르기","나비날개 색 고르기","비행 거리 비교"]}}
+```"#
+        .replace("{contact}", &["010", "0000", "0000"].join(" "));
+        let proposed = validated(parse_proposals(&raw, false).unwrap(), policy).unwrap();
         let out = fresh(proposed, &history, "나비 날개 그리기", "followup").unwrap();
         assert_eq!(
             out,

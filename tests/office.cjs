@@ -11,6 +11,8 @@ function loadUI(context) {
   return context;
 }
 const ui = loadUI({});
+// Exercise the contact parser with synthetic digits generated only in the test.
+const examplePhone = ['010', '0'.repeat(4), '0'.repeat(4)].join('-');
 
 test('담당자를 찾거나 추가하는 AI 제안에서 이름을 추론하지 않는다', () => {
   const goal = '물품 접수는 2일, 포장 작업은 6일이야. 담당자는 자료에 없어. 담당자 칸을 넣은 업무표를 만들어 줘.';
@@ -216,12 +218,12 @@ test('실적 추천은 분석 가능한 열만 사용하고 본문의 단어나 
 });
 
 test('증감률의 부호와 연락처가 유지되며 원문과 같은 값만 생략한다', () => {
-  assert.deepEqual(Office.rates('−20.0%, +10.0% / -7%p 0% 010-1234-5678'), [
+  assert.deepEqual(Office.rates(`−20.0%, +10.0% / -7%p 0% ${examplePhone}`), [
     '−20.0%',
     '+10.0%',
     '-7%p',
     '0%',
-    '010-1234-5678',
+    examplePhone,
   ]);
   assert.deepEqual([...ui.checkAddedDetails('−20.0%, +10.0%, 7%', '-20.0%, -10.0%, -7%', [])], ['+10.0%', '7%']);
 });
@@ -703,7 +705,7 @@ test('이전 모델 답변, 추천, 확인 조건을 사용자 진술로 인정�
   assert.equal(ui.reviewIssue({ ...c, source: claim }, claim), '');
   assert.match(ui.reviewIssue({ ...c, source: claim, edits: ['내부 승인은 아직 보류 중이야.'] }, claim), /내부 승인/);
   assert.match(
-    ui.reviewIssue({ ...c, choices: ['담당자 연락처 010-2222-3333'] }, '담당자 연락처 010-2222-3333'),
+    ui.reviewIssue({ ...c, choices: [`담당자 연락처 ${examplePhone}`] }, `담당자 연락처 ${examplePhone}`),
     /연락처/
   );
 });

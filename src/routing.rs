@@ -273,7 +273,7 @@ impl Router {
                     .and_then(|n| n.client.as_ref().ok()?.session_token())
                     .or_else(|| {
                         (default_url.as_ref() == Some(&url))
-                            .then(|| crate::app_env::var("LOCAL_API_KEY").ok())
+                            .then(crate::provider::local_key)
                             .flatten()
                     }),
             };
@@ -580,6 +580,30 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pooled_http_credentials_cannot_be_saved_or_restored() {
+        let old = Router::single(Provider::intranet("http://127.0.0.1/v1", None).unwrap());
+        let specs = || {
+            serde_json::from_value(json!([
+                {"name":"intranet","url":"http://192.168.1.5/v1","key":"test-only"}
+            ]))
+            .unwrap()
+        };
+        let result = Router::configure(specs(), Some(&old));
+        assert!(result.is_err_and(|e| e.contains("HTTPS") && !e.contains("test-only")));
+
+        // An existing list must remain editable, but the unsafe node must never send requests.
+        let restored = Router::configure(specs(), None).unwrap();
+        assert!(!restored.key_configured());
+        assert!(
+            restored
+                .diagnostic_route("intranet", "m")
+                .is_err_and(|e| e.contains("HTTPS"))
+        );
+        let status = restored.status();
+        assert_eq!(status["servers"][0]["online"], false);
+        assert!(!status.to_string().contains("test-only"));
+    }
     #[test]
     fn load_from_prometheus() {
         let raw = r#"# TYPE vllm:num_requests_waiting gauge

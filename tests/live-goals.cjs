@@ -8,6 +8,7 @@ const fs = require('node:fs'),
   { chromium } = require('playwright');
 const { checkGoal } = require('./goal-checks.cjs');
 const { diagnostics } = require('./goal-outcomes.cjs');
+const connectOpenRouter = require('./connect-openrouter.cjs');
 const rerun = process.argv[2] === '--run-failures';
 const local = process.argv.includes('--local');
 const suite = process.argv[2] === '--run-suite';
@@ -81,6 +82,7 @@ const assets = [
   'grounding.js',
   'artifacts.js',
   'quality.js',
+  'cloud.js',
   'app.js',
   'answers.js',
   'turns.js',
@@ -104,6 +106,7 @@ write('manifest', {
       'tests/goals-48.json',
       'tests/goals-new.json',
       'tests/live-goals.cjs',
+      'tests/connect-openrouter.cjs',
       'tests/goal-outcomes.cjs',
     ].map((f) => [f, require('node:crypto').createHash('sha256').update(fs.readFileSync(f)).digest('hex')])
   ),
@@ -221,6 +224,7 @@ async function test(browser, t, n) {
   };
   try {
     await page.goto(url);
+    if (!local) await connectOpenRouter(page);
     if (rerun) {
       await page.waitForFunction(() => status?.profile && (catalogLoaded || catalogError), null, { timeout: 45000 });
       const state = await page.evaluate(

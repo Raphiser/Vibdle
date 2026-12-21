@@ -1005,6 +1005,17 @@ button.report-action {
   accent-color: var(--accent);
 }
 .cloud-note { font-size: 13px; overflow-wrap: anywhere; word-break: normal; }
+.cloud-disclosure {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--accent-tint);
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.55;
+}
+.cloud-disclosure div { margin-bottom: 5px; }
+.cloud-disclosure a { color: var(--accent-text); text-underline-offset: 3px; }
 .cloud-clear { justify-content: center; color: var(--error); }
 
 #footProfile.history-error, #recentHeading .history-error, #content .history-remove { color: var(--error); }

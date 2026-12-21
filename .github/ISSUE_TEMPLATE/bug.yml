@@ -1,0 +1,47 @@
+name: 오류 신고 / Bug report
+description: 공개 가능한 가상 예시로 오류를 설명해 주세요.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        이 이슈는 **공개**됩니다. 보안 문제는 [비공개로 신고](https://github.com/Raphiser/Vibdle/security/advisories/new)하세요.
+        키, 토큰, 쿠키, 실명, 이메일, 경로, 내부 주소, 로그 원본, 설정 파일, 문서와 대화는 올리지 마세요.
+        This report is public. Use synthetic data only. Remove secrets, logs and personal information.
+  - type: dropdown
+    id: edition
+    attributes:
+      label: 사용 버전 / Edition
+      options:
+        - Local
+        - API
+        - 공통 / Both
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 릴리스 버전과 실행 환경 / Version and platform
+      placeholder: v0.1.1 Beta, Windows 11, Chrome
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 재현 단계와 예상 결과 / Steps and expected result
+      description: 실제 자료 대신 간단한 가상 예시를 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 실제 결과 / Actual result
+      description: 로그나 화면 전체를 붙이지 말고 오류를 요약해 주세요.
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: 공개 전 확인 / Privacy check
+      options:
+        - label: 키와 개인정보, 내부 자료를 제외했습니다. I removed secrets and personal or private data.
+          required: true

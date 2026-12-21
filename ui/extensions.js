@@ -179,6 +179,7 @@ function extensionForm(kind, old, revision, filter) {
     auth.onchange = () => { key.parentNode.hidden = auth.value === 'none'; };
     auth.onchange();
     note('주소에 쿼리나 비밀 값을 넣지 마세요. 인증은 VIBDLE_TOOL_로 시작하는 환경 변수에서 읽습니다.', parent);
+    note(transportNotice, parent);
     const get = () => {
       if (auth.value !== 'none' && !key.value.trim()) throw new Error('인증 환경 변수 이름을 입력하세요.');
       return { url: url.value.trim(), keyEnv: auth.value === 'none' ? '' : key.value.trim(), apiKey: auth.value === 'key' };

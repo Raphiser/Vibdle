@@ -171,6 +171,12 @@ def collect(root, target, profile):
         if not path.is_file() or not path.read_text(encoding="utf-8-sig").strip():
             raise ValueError(f"Missing or empty distribution notice: {name}")
 
+    # Preserve the upstream notice with the generated Unicode tables, offline.
+    path = root / "packaging/Unicode-LICENSE.txt"
+    unicode_text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if hashlib.sha256(unicode_text.encode()).hexdigest() != "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96":
+        raise ValueError("Missing or changed Unicode notice. Check https://www.unicode.org/license.txt")
+
     packages = dependencies(root, target, profile)
     header = [
         f"Third-party notices for Vibdle {EDITIONS[profile]}",
@@ -180,8 +186,14 @@ def collect(root, target, profile):
         "The Rust standard library notices are in RUST-STANDARD-LIBRARY-COPYRIGHT.html.",
         "pstack, Lucide and browser library notices accompany this file in the distribution.",
     ]
-    sections = ["\n".join(header)]
+    sections = ["\n".join(header), "\n".join([
+        "Unicode Character Database 18.0.0 (tables in unicode-script 0.5.9)",
+        "https://www.unicode.org/Public/18.0.0/ucd/",
+        "https://www.unicode.org/license.txt", "", unicode_text.rstrip(),
+    ])]
     for package in packages:
+        if package["name"] == "unicode-script" and package["version"] != "0.5.9":
+            raise ValueError("Review Unicode table version and notice for updated unicode-script")
         entries = [
             f"{package['name']} {package['version']}",
             f"Declared license {package['license'] or package['license_file']}",

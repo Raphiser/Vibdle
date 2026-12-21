@@ -26,6 +26,10 @@ class PackageTests(unittest.TestCase):
         (root / "build.sh").touch()
         (root / "src").mkdir()
         (root / "src/main.rs").touch()
+        (root / "PRIVACY.md").write_text("How to remove local data")
+        (root / "packaging").mkdir()
+        self.unicode = root / "packaging/Unicode-LICENSE.txt"
+        self.unicode.write_bytes((Path(__file__).resolve().parents[1] / self.unicode.name).read_bytes())
         (root / "ui").mkdir()
         (root / "ui/quality.js").write_text("const reviewRuleVersion = 18;")
         self.stdlib = root / "share/doc/rust/COPYRIGHT-library.html"
@@ -93,6 +97,8 @@ class PackageTests(unittest.TestCase):
                 self.assertIn("aarch64-apple-darwin", text)
                 self.assertIn(f"{profile}-dep 1.0.0", text)
                 self.assertIn(self.license.read_text(), text)
+                self.assertIn(self.unicode.read_text(encoding="utf-8"), text)
+                self.assertEqual(archive.read("PRIVACY.md"), b"How to remove local data")
                 self.assertEqual(archive.read("licenses/RUST-STANDARD-LIBRARY-COPYRIGHT.html"), self.stdlib.read_bytes())
                 self.assertIn("ui/vendor/core-js-LICENSE.txt", archive.namelist())
                 self.assertIn("ui/vendor/pdfjs-bundled-LICENSE.txt", archive.namelist())
@@ -106,7 +112,20 @@ class PackageTests(unittest.TestCase):
             self.assertIn(f"Third-party notices for Vibdle {edition}", text)
             self.assertIn("x86_64-pc-windows-msvc", text)
             self.assertIn(f"{profile}-dep 1.0.0", text)
+            self.assertIn(self.unicode.read_text(encoding="utf-8"), text)
             self.assertEqual((output / "RUST-STANDARD-LIBRARY-COPYRIGHT.html").read_bytes(), self.stdlib.read_bytes())
+
+    def test_missing_or_damaged_unicode_notice(self):
+        notices = package.rust_notices
+        for contents in (self.unicode.read_bytes()[:-20], b"", None):
+            if contents is None:
+                self.unicode.unlink()
+            else:
+                self.unicode.write_bytes(contents)
+            for target in (notices.MACOS, notices.WINDOWS):
+                with self.subTest(target=target, missing=contents is None):
+                    with self.assertRaisesRegex(ValueError, "Unicode"):
+                        notices.collect(package.ROOT, target, "local")
 
     def test_missing_or_empty_ui_notice(self):
         for name in ("marked", "dompurify", "pdfjs-dist", "pdfjs-bundled", "core-js"):

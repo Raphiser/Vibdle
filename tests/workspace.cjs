@@ -14,6 +14,7 @@ fs.mkdirSync(shots, { recursive: true });
 const children = [];
 const calls = [];
 const suggestions = [];
+const examplePhone = ['010', '0'.repeat(4), '0'.repeat(4)].join('-');
 const revisions = [];
 const screens = [];
 const finalRequests = [],
@@ -295,7 +296,7 @@ const mock = http.createServer(async (req, res) => {
     text = JSON.stringify({ tasks: [{ task: '표 확인', skill: 'unknown-skill' }] });
   else if (prompt === '본문 없음' && system.includes('결과물 작성 지침'))
     text = '[[VIBDLE_NEXT]]{"ask":false,"options":["내용 요약"]}';
-  else if (prompt === '비율 160% 분석') text = '160%와 60%, 14.2개/분, 010-0000-0000을 확인하세요.';
+  else if (prompt === '비율 160% 분석') text = `160%와 60%, 14.2개/분, ${examplePhone}을 확인하세요.`;
   else if (prompt === '종이비행기 실험 수업') text = '종이비행기의 비행 거리를 재 보세요.';
   else if (prompt === '복사 대기 확인') text = '|담당자|할 일|\n|---|---|\n|민지|준비|';
   else if (prompt === '화분 관리표 작성') text = '화분 관리표 초안입니다.';
@@ -466,6 +467,7 @@ async function check() {
   await choose('deep');
   await send('금요일 오후 3시 회의는 취소됐고 다음 주 월요일 오전 10시로 바뀌었어. 안내해 줘.');
   await visible('.review-box[data-verdict=BLOCKED]');
+  assert.match(await q('.response .assistant').innerText(), /AI 생성/);
   assert.match(await q('.source-quote').innerText(), /월요일/);
   assert.equal(calls.length, 2);
   assert.equal(await q('.answer table td').count(), 2);
@@ -477,7 +479,9 @@ async function check() {
   assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^회의 안내/);
   const download = page.waitForEvent('download');
   await click('저장');
-  assert.match((await download).suggestedFilename(), /\.md$/);
+  assert.match((await download).suggestedFilename(), /^Vibdle_AI생성_.+\.md$/);
+  assert.match(await q('#notice').innerText(), /생성형 AI/);
+  assert.doesNotMatch(fs.readFileSync(await (await download).path(), 'utf8'), /AI 생성|생성형 AI/);
   await q('.answer-more summary').click();
   await click('다듬기');
   await click('짧게 정리');
@@ -558,6 +562,7 @@ async function check() {
   await click('수동 분할');
   await send('첫 작업\n둘째 작업');
   await q('.agent-result').nth(1).waitFor();
+  assert.match(await q('.response:last-child .assistant').innerText(), /AI 생성/);
   ok('업무 도구 이름과 선택 해제, 고급 수동 분할');
   for (const saved of ['chat', 'work', 'deep']) {
     const pool = await app('local', saved);
@@ -594,6 +599,7 @@ async function check() {
   await click('대화 파일로 저장');
   const exported = fs.readFileSync(await (await exportFile).path(), 'utf8');
   assert.match(exported, /미리 지정한 모델/);
+  assert.match(exported, /^## 답변 · AI 생성$/m);
   assert.match(exported, /금요일 오후 3시/);
   ok('관리자 기본 모델 지정과 대화 파일 저장');
   const multi = await app('local', null, true);
@@ -654,6 +660,7 @@ async function check() {
   ok('사내 AI 연결 오류 복사에 주소나 작성 중인 문장이 포함되지 않음');
   await click('연결 설정');
   await visible('#quickUrl');
+  assert.match(await q('#quickUrl').evaluate((e) => e.form.innerText), /암호화 없이.*앱을 제거해도.*PRIVACY.md/);
   await click('연결 확인 후 저장');
   await page.getByText(/저장하지 않았어요/).waitFor();
   await page.keyboard.press('Escape');
@@ -863,8 +870,10 @@ async function check() {
   await pick('팀장 보고용');
   await pick('빈 양식 만들기');
   await answered();
+  assert.doesNotMatch(await q('.response .assistant').innerText(), /AI 생성/);
   const blank = page.waitForEvent('download');
   await pick('양식 저장');
+  assert.equal((await blank).suggestedFilename(), 'Vibdle-빈-양식.md');
   const blankText = fs.readFileSync(await (await blank).path(), 'utf8');
   assert.match(blankText, /팀장 보고용.*보고 제목/);
   assert(!/\d/.test(blankText));
@@ -994,7 +1003,7 @@ async function check() {
   await send('비율 160% 분석');
   await answered();
   const caution = await q('.language-warning').innerText();
-  assert.match(caution, /60% · 14.2개\/분 · 010-0000-0000/);
+  assert(caution.includes(`60% · 14.2개/분 · ${examplePhone}`));
   assert(!caution.includes('160%'));
   await pick('새로 추가된 수치와 연락처 빼고 다시 작성');
   await answered();
@@ -1021,7 +1030,9 @@ async function check() {
   assert(await q('#prompt').evaluate((el) => document.activeElement === el));
   assert.equal(await question.getByRole('button', { name: /^(저장|다듬기)$/ }).count(), 0);
   await question.getByText('실행 정보', { exact: true }).click();
-  assert(await question.getByRole('button', { name: '질문만 저장' }).isVisible());
+  const questionFile = page.waitForEvent('download');
+  await question.getByRole('button', { name: '질문만 저장' }).click();
+  assert.equal((await questionFile).suggestedFilename(), 'Vibdle_AI생성_확인질문.md');
   await pick('오전 회의');
   await answered();
   assert(
@@ -1331,7 +1342,7 @@ async function check() {
     ['audience', 'audience', 'audience', 'audience', 'audience', 'audience', 'tone', 'tone', '', '', '', '', '', '']
   );
   assert.deepEqual(
-    await page.evaluate(() => [
+    await page.evaluate((contact) => [
       openDecisionKind('리포트 작성', { preferences: { audience: '팀장 보고용' } }) || '',
       openDecisionKind('메일 작성', { preferences: { tone: '정중하게' } }) || '',
       parseReview('PASS\n검토하지 못함') || null,
@@ -1340,8 +1351,8 @@ async function check() {
       parseReview('**보완**\n전체 본문').draft,
       parseReview('확인\n날짜는 언제인가요?').reason,
       !!reviewIssue({ goal: '메일 작성', choices: [], requests: [] }, '감사합니다.\n\n**조정 내역**\n메모'),
-      !!reviewIssue({ goal: '메모', choices: [], requests: [] }, '010-0000-0000'),
-    ]),
+      !!reviewIssue({ goal: '메모', choices: [], requests: [] }, contact),
+    ], examplePhone),
     ['', '', null, null, true, '전체 본문', '날짜는 언제인가요?', true, true]
   );
   ok('보고서와 리포트, 메일과 전자우편 구분 및 중복 확인 방지');
@@ -1392,6 +1403,7 @@ async function check() {
   const beforeCheck = page.waitForEvent('download');
   await finalRow.getByText('검토 전 원문 저장', { exact: true }).click();
   assert.equal(await contentOf(beforeCheck), original);
+  assert.match((await beforeCheck).suggestedFilename(), /^Vibdle_AI생성_.+_검토전\.md$/);
   assert.equal(finalRequests.length, 2);
   ok('최초 요청과 선택 이력 대조, 자동 보완과 재검토, 중복 비용 방지와 원문 보존');
   assert.equal(
@@ -1727,7 +1739,7 @@ async function check() {
   const exportedVersion = page.waitForEvent('download');
   await restored.getByRole('button', { name: '현재 버전 그대로 받기' }).click();
   assert.equal(await contentOf(exportedVersion), await doc());
-  assert.match((await exportedVersion).suggestedFilename(), /_v3\.md$/);
+  assert.match((await exportedVersion).suggestedFilename(), /^Vibdle_AI생성_.+_v3\.md$/);
   ok('부분 편집을 복원한 뒤 두 내보내기 경로 모두 현재 문서 전체와 일치');
   await snap('16-restored');
   const tapSize = await restored
@@ -1781,7 +1793,7 @@ async function check() {
   await page.goto(home);
   await click('API 선택 및 키 등록');
   await q('#apiKey').fill('test-only');
-  await click('API 키 적용');
+  await click('API 키 적용 및 연결');
   await visible('#connectionDot[data-state=ready]');
   await q('#modal').waitFor({ state: 'hidden' });
   await send('테스트 질문');

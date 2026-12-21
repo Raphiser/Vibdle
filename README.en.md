@@ -1,6 +1,6 @@
 # Vibdle by Raphiser
 
-[한국어](README.md) · **English**
+[한국어](README.md) · **English** · [Data, storage and deletion](PRIVACY.md#english-summary) · [Security reports](https://github.com/Raphiser/Vibdle/security/policy)
 
 <img src="ui/app-icon.png" alt="Vibdle app icon" width="72" height="72">
 
@@ -115,7 +115,7 @@ Select a file, drag it into the window or paste an image. Click its name to revi
 
 Vibdle is an independent open-source project. It ships without API keys or models. Requests go from your device to your chosen provider. Review its terms, pricing and data handling policies before use. The MIT license does not grant access to external services.
 
-- [OpenRouter](https://openrouter.ai/terms) requires users to be at least 18. The app may fetch its public model list on startup even without a key. Check the terms and data handling practices of the selected model provider as well.
+- [OpenRouter](https://openrouter.ai/terms) requires users to be at least 18. If OpenRouter is the active provider and has no configured key, click **키 없이 공개 모델 목록 조회** to load the public list. This discloses your IP address. Check the terms and data handling practices of the selected model provider as well.
 - For direct access to [OpenAI](https://openai.com/policies/services-agreement/) or [Anthropic](https://www.anthropic.com/legal/commercial-terms), use only your own authorized API key.
 - Only submit material you can share externally. Exclude personal or confidential information. Review generative AI responses for errors before use.
 
@@ -123,14 +123,16 @@ The confirmation lists the provider, model, actual number of previous exchanges 
 
 On an Apple Silicon Mac, extract `dist/Vibdle-API-macOS-arm64.zip` and run **Vibdle API.command**. You can also run the launcher from the project checkout. Keep it alongside the `dist` directory.
 
-1. Open **API 선택 및 키 등록** and choose OpenRouter, OpenAI or Anthropic. The first launch defaults to **OpenRouter**. Selecting OpenAI or Anthropic connects you directly to that provider. Later launches restore the last provider and model automatically.
-2. Enter the provider's key, leave **macOS 키체인에 저장** checked and click **API 키 적용**. Vibdle loads it automatically on subsequent launches under the same Mac account. Uncheck the box for a one-time key. Keys held only in memory by an earlier version need to be entered once in the new version.
+1. Open **API 선택 및 키 등록** and choose OpenRouter, OpenAI or Anthropic. The first launch defaults to **OpenRouter**. Review the host, terms, privacy policy and costs. Opening the UI, reloading it or selecting a provider does not request its model list. Stored preferences alone do not authorize a connection.
+2. Enter the provider's key, leave **macOS 키체인에 저장** checked and click **API 키 적용 및 연결**. For a configured key, click **연결하고 모델 조회**. OpenAI and Anthropic receive the key when listing models. OpenRouter receives no key for the public list. Vibdle loads it automatically on subsequent launches under the same Mac account. Uncheck the box for a one-time key. Keys held only in memory by an earlier version need to be entered once in the new version.
 3. Keep the suggested model or choose a chat model from the provider's list. The public OpenRouter list is available without a key. Tool support, image support and output limits vary by model.
 4. Use **메뉴 열기 → API 연결 관리** to register another key or switch back to a saved provider. Enter a new key to replace the saved one for that provider. Click **등록한 키 지우기** and confirm to remove its entry from this device. To revoke the key itself, use the provider's account controls.
 
 The header shows the current provider and model. Click it to change models. Vibdle remembers one model per provider, including manually entered IDs. If a previously listed model disappears, the UI asks you to select another one. If the key is missing, the provider stays selected and the UI prompts for a key.
 
 Vibdle stores the provider, model IDs and manual entry flags in `~/.vibdle/openrouter/cloud-selection-v1.json`. Setting `VIBDLE_CONFIG_DIR` changes the parent of the `openrouter` directory.
+
+CLI commands that request models or generate answers connect directly to the provider. Check the destination before running them. Connection and AI notices go to standard error. Generated answers are marked in the UI and conversation exports. Individual generated documents use `AI생성` in their filenames to preserve the original Markdown, code and tables.
 
 ### API key storage
 
@@ -230,7 +232,9 @@ When a different tab changes the server configuration, confirm the new destinati
 
 On Apple Silicon, extract `dist/Vibdle-Local-macOS-arm64.zip` and run **Vibdle Local.command**. On Windows, use the [Windows x64 installer](#installation-on-windows-x64). For a single server open **사내 AI 연결**. Administrators can set `VIBDLE_LOCAL_BASE_URL` and `VIBDLE_DEFAULT_MODEL` to preselect an available model. Manage multiple servers under **고급 설정 → 폐쇄망 LLM 서버 관리**.
 
-1. Edit the default server row and add up to 16 servers with **Add server** (**서버 추가**). Use addresses such as `http://10.0.0.10:8000/v1`. Enter a key only in the server row that needs it.
+**Protect credentials.** Use HTTPS with a trusted certificate for other machines. Local model servers and REST or MCP tools reject authenticated HTTP outside loopback. Unauthenticated intranet HTTP can expose prompts, attachments and results. HTTP on this computer's loopback address is supported.
+
+1. Edit the default server row and add up to 16 servers with **Add server** (**서버 추가**). Use addresses such as `https://llm.intranet.example:8000/v1`. Enter a key only in the server row that needs it.
 2. Choose **Check connections and load** (**연결 및 부하 확인**) to inspect models and load per server. A server with one model is automatically eligible for routing. For servers with multiple models, specify the model ID to use for automatic routing.
 3. Save the settings and choose **Automatically select the least busy server** (**여유 서버 자동 선택**) in the advanced model picker. This can choose a different model for each request. Selecting a specific model ID limits routing to servers that provide it. Each reply shows the server and model that ran the request. Use `@vibdle-auto` for automatic routing in the CLI.
 
@@ -294,9 +298,19 @@ Download the desired installer and `SHA256SUMS.txt` from [GitHub Releases](https
 
 Press `Ctrl+C` in the console to stop the app. Uninstalling through **Installed apps** preserves settings and conversations in `%LOCALAPPDATA%\Vibdle` under `local` for Local and `openrouter` for API. Set `VIBDLE_CONFIG_DIR` to override the parent directory. To remove a saved API key, use **API 연결 관리** before uninstalling.
 
+## Verify a release
+
+Starting with v0.1.1 Beta, a tagged build checks all four packages and runs the browser tests before generating SHA256SUMS.txt. GitHub [attests the original packages and the checksum file](https://github.com/Raphiser/Vibdle/attestations). Verify the downloaded file using GitHub CLI. Replace the filename with your package name to verify it directly and use the tag for your release.
+
+```sh
+gh attestation verify SHA256SUMS.txt -R Raphiser/Vibdle --source-ref refs/tags/v0.1.1-beta --signer-workflow Raphiser/Vibdle/.github/workflows/windows.yml
+```
+
+Compare the SHA-256 for the package you downloaded against its line in the verified list. Use `shasum -a 256 filename` on macOS or `Get-FileHash -Algorithm SHA256 filename` in PowerShell. The Windows installer has no publisher signature. macOS packages have no Developer ID signature or Apple notarization.
+
 ## Windows build and tests
 
-Push to `main`, open a pull request or select **Actions → Windows → Run workflow**. After the browser regression suite passes on the same commit, separate Windows x64 jobs run Rust tests, compile each executable with a static C runtime and build the installers using Inno Setup. Each job installs under a path containing spaces and Korean characters, verifies notices and shortcuts, opens the UI and checks settings after uninstall. Local tests Korean chat and recovery with a loopback model. API tests startup without a real key.
+Push to `main`, open a pull request or select **Actions → Vibdle builds → Run workflow**. Browser regression, Apple Silicon packaging and Windows x64 jobs run on the same commit in parallel. The Windows jobs run Rust tests, compile each executable with a static C runtime and build the installers using Inno Setup. Each job installs under a path containing spaces and Korean characters, verifies notices and shortcuts, opens the UI and checks settings after uninstall. Local tests Korean chat and recovery with a loopback model. API tests startup without a real key.
 
 Manual builds use stable Rust with `rust-docs`, the x64 MSVC tools, Python 3.9+, PowerShell 7.4+ and Inno Setup 6. Use `--no-default-features` for Local and `--features=cloud` for API. After each build, pass the corresponding `-Profile local` or `-Profile api` to both `packaging/windows/package.ps1` and `smoke-test.ps1`. Use separate output directories. The [workflow](.github/workflows/windows.yml) includes the full commands and test prerequisites.
 
@@ -323,7 +337,7 @@ Vibdle's own code and documentation are provided under the [MIT License](LICENSE
 
 Vibdle is an independent open-source project. Its app icon and Fold mascot are based on AI-generated designs made for this project. Third-party service names identify the available connections.
 
-Each macOS ZIP and Windows installer carries its own `licenses/THIRD-PARTY-NOTICES.txt` collected from the locked Cargo runtime and build dependencies for that target and feature set. The build toolchain supplies `licenses/RUST-STANDARD-LIBRARY-COPYRIGHT.html`. Install missing documentation with `rustup component add rust-docs`.
+Each macOS ZIP and Windows installer carries its own `licenses/THIRD-PARTY-NOTICES.txt` collected from the locked Cargo runtime and build dependencies for that target and feature set. The same notices include the [Unicode License v3](https://www.unicode.org/license.txt) for Unicode 18.0.0 data used by `unicode-script` 0.5.9. The build toolchain supplies `licenses/RUST-STANDARD-LIBRARY-COPYRIGHT.html`. Install missing documentation with `rustup component add rust-docs`.
 
 Vibdle's MIT text is in `LICENSE` on Mac and `LICENSE.txt` on Windows. Notices for pstack, Lucide, Feather, [browser libraries](ui/vendor/README.md) and the [core-js 3.51.0 code bundled in PDF.js](ui/vendor/core-js-LICENSE.txt) are in `skills/vibdle-core`, `ui` and `ui/vendor` on Mac, and `licenses` on Windows.
 

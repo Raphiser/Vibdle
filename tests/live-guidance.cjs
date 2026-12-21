@@ -12,6 +12,7 @@ const { chromium } = require('playwright'),
   assert = require('node:assert/strict'),
   os = require('node:os'),
   path = require('node:path');
+const connectOpenRouter = require('./connect-openrouter.cjs');
 const external = Boolean(process.env.VIBDLE_QA_WEB_PORT);
 const port = Number(process.env.VIBDLE_QA_WEB_PORT || process.env.VIBDLE_QA_PORT);
 if (external)
@@ -120,6 +121,7 @@ async function run() {
       records = [];
     await page.goto(url);
     try {
+      if (external) await connectOpenRouter(page);
       await q('#connectionDot[data-state=ready]').waitFor();
       if (external)
         assert(

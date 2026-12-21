@@ -22,6 +22,13 @@ const Turns = (() => {
     );
   }
 
+  function hasGeneratedReply(entry) {
+    if (entry.kind === 'template' || entry.kind === 'personal') return false;
+    const hasText = (value) => typeof value === 'string' && !!value.trim();
+    return hasText(entry.reply) || hasText(entry.artifact?.text) ||
+      (Array.isArray(entry.results) && entry.results.some((result) => hasText(result?.reply)));
+  }
+
   function exportText(entry) {
     const state = entry.responseStatus && entry.responseStatus !== 'complete' ? entry.responseStatus : status(entry);
     const label = { cancelled: '사용자 중단', failed: '요청 실패', partial: '응답 중단', truncated: '출력 한도 도달' }[
@@ -104,6 +111,8 @@ const Turns = (() => {
       : null;
   }
 
-  return { search, complete, history: (entries) => entries.filter(complete), status, exportText, submission };
+  return {
+    search, complete, history: (entries) => entries.filter(complete), status, hasGeneratedReply, exportText, submission,
+  };
 })();
 if (typeof module !== 'undefined') module.exports = Turns;

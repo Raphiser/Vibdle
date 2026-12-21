@@ -63,7 +63,6 @@ async function checkCloud(page, url) {
   await page.route('**/*', (route) => {
     const target = new URL(route.request().url());
     if (target.origin === new URL(url).origin) {
-      if (target.pathname === '/api/models') return route.fulfill({ status: 503, json: { error: 'offline' } });
       if (!target.pathname.startsWith('/api/') || offlinePaths.has(target.pathname)) return route.continue();
     }
     errors.push('Unexpected network request from the offline Vibdle API UI');
@@ -80,6 +79,7 @@ async function checkCloud(page, url) {
   assert.equal(await page.locator('#modalTitle').textContent(), 'Vibdle API · 연결 관리');
   assert.equal(await page.getAttribute('#apiKey', 'type'), 'password');
   assert.equal(await page.isVisible('#rememberKey'), false);
+  assert.match(await page.locator('.cloud-form').innerText(), /암호화 없이.*앱을 제거해도.*PRIVACY.md/);
   assert.equal(await page.locator('.cloud-choices .registered').count(), 0);
   assert.deepEqual(
     await page.locator('.cloud-choices button').evaluateAll((buttons) => buttons.map((b) => b.value).sort()),
@@ -92,6 +92,17 @@ async function checkCloud(page, url) {
     assert.equal(await page.getByText('OpenRouter는 만 18세', { exact: false }).isVisible(), id === 'openrouter');
     assert.equal(await page.locator('label[for="apiKey"]').innerText(), name + ' API 키');
     assert.equal(await page.locator('.cloud-host').innerText(), host);
+    const notice = page.locator('.cloud-disclosure');
+    assert.match(await notice.innerText(), /모델 목록/);
+    assert.match(await notice.innerText(), /비용/);
+    assert.match(await notice.innerText(), /첨부/);
+    assert.equal(await notice.getByRole('link').count(), 2);
+    for (const link of await notice.getByRole('link').all()) {
+      const destination = new URL(await link.getAttribute('href'));
+      assert.equal(destination.protocol, 'https:');
+      assert.equal(destination.host.replace(/^www\./, ''), host.replace(/^api\./, ''));
+      assert.match(await link.getAttribute('rel'), /noreferrer/);
+    }
     assert.equal(await page.inputValue('#apiKey'), '');
     // The form uses native required-field validation on a fresh profile.
     assert(await page.locator('#apiKey').evaluate((input) => input.required && input.validity.valueMissing));

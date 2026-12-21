@@ -44,7 +44,7 @@ def files(profile):
     notices.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "ui/vendor").glob("*-LICENSE.txt"))
     return [
         f"Vibdle {edition}.command", f"dist/vibdle-{edition.lower()}",
-        "README.md", "README.en.md", "docs/extensions.md",
+        "README.md", "README.en.md", "PRIVACY.md", "docs/extensions.md",
         "skills/brief/SKILL.md", "skills/vibdle-core/SKILL.md",
         "ui/app-icon.png", "ui/vendor/README.md",
         *sorted(notices),

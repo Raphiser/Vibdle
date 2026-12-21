@@ -163,6 +163,7 @@ function connectionState() {
   if (!status) return statusError ? 'engine' : 'checking';
   if (status.profile === 'local' && localConnectionChanged) return 'changed';
   if (status.profile === 'openrouter' && (needsCloudProvider() || !status.keyConfigured)) return 'key';
+  if (cloudConnectionPending()) return 'connect';
   if (manualModel && model === manualModel) return 'manual';
   if (!catalogLoaded && !catalogError) return 'checking';
   if (catalogError || !catalog.length) return 'offline';
@@ -174,7 +175,7 @@ function connectionAction() {
   const state = connectionState();
   if (state === 'changed') return confirmLocalConnection();
   if (state === 'engine' || !status) return showSettings();
-  if (state === 'key') return showKey();
+  if (state === 'key' || state === 'connect') return showKey();
   if (state === 'choose' || state === 'manual' || status.profile === 'openrouter') return showModels();
   void showQuickConnect();
 }
@@ -207,6 +208,7 @@ function renderWorkspace() {
     changed: ['사내 AI 연결이 바뀌었어요', '전송하기 전에 변경된 서버 주소를 확인해 주세요.', '연결 확인 필요'],
     engine: ['앱과 연결이 끊겼어요', 'Vibdle 실행 창을 확인하고 다시 연결해 주세요.', '앱 연결 필요'],
     checking: ['연결을 확인하고 있어요', '먼저 질문을 작성해 두셔도 좋아요.', '연결 확인 중'],
+    connect: ['API 연결을 확인하세요', profile + '에 연결하기 전에 전송 정보와 이용 조건을 확인하세요.', '연결 확인 필요'],
     key: reselect ? ['API 제공사를 다시 선택하세요', cloudReselectMessage, '제공사 다시 선택'] : [
       'Vibdle API에서 사용할 키를 등록하세요',
       profile + ' 또는 다른 제공사에서 직접 발급받은 API 키를 사용하세요. 요청은 해당 제공사로 전송되며 비용이 발생할 수 있어요.',
@@ -240,8 +242,9 @@ function renderWorkspace() {
   $('copyConnectionIssue').hidden = home || !['offline', 'engine'].includes(state);
   $('connectHelp').hidden = !['offline', 'engine', 'choose', 'changed'].includes(state);
   $('repair').lastChild.textContent = state === 'changed' ? '연결 확인' : state === 'choose' || home ? '모델 선택' : '연결 설정';
-  $('setupKey').hidden = state !== 'key';
-  $('setupKey').lastChild.textContent = reselect ? 'API 제공사 다시 선택' : 'API 선택 및 키 등록';
+  $('setupKey').hidden = state !== 'key' && state !== 'connect';
+  $('setupKey').lastChild.textContent =
+    reselect ? 'API 제공사 다시 선택' : state === 'connect' ? 'API 연결 확인' : 'API 선택 및 키 등록';
   $('connectionDot').dataset.state =
     state === 'ready' ? 'ready' : state === 'offline' || state === 'engine' ? 'error' : 'waiting';
   $('sideProfile').classList.toggle('cloud-model', home && !issue);
@@ -288,7 +291,8 @@ function renderWorkspace() {
     Boolean(operation) ||
     keyUpdating ||
     ['engine', 'offline', 'changed'].includes(state);
-  const sendText = reselect ? '제공사 다시 선택' : state === 'choose' ? '모델 선택' : state === 'key' ? 'API 키 설정' : '보내기';
+  const sendText = reselect ? '제공사 다시 선택' : state === 'choose' ? '모델 선택' :
+    state === 'key' ? 'API 키 설정' : state === 'connect' ? 'API 연결 확인' : '보내기';
   $('send').title = operation ? '요청 처리 중' : sendText;
   $('send').setAttribute('aria-label', sendText);
   const bar = $('runBar');
@@ -555,7 +559,7 @@ async function showQuickConnect() {
       spellcheck: false,
       autocomplete: 'off',
       value: spec.url,
-      placeholder: 'http://10.0.0.10:8000/v1',
+      placeholder: 'https://10.0.0.10:8000/v1',
     });
     const key = element('input');
     Object.assign(key, {
@@ -578,6 +582,8 @@ async function showQuickConnect() {
     const connect = action('연결 확인 후 저장', null, 'Check', { type: 'submit', className: 'primary' });
     form.replaceChildren(
       element('p', '담당자에게 받은 주소를 /v1까지 입력하세요. API 키는 앱을 종료할 때까지만 보관해요.'),
+      element('p', transportNotice),
+      element('p', storageNotice),
       name,
       secret,
       notice,
