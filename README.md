@@ -2,7 +2,11 @@
 
 **한국어** · [English](README.en.md) · [데이터 저장·전송·삭제](PRIVACY.md) · [보안 문제 신고](https://github.com/Raphiser/Vibdle/security/policy)
 
-<img src="ui/app-icon.png" alt="Vibdle 앱 아이콘" width="72" height="72">
+비들은 회의 메모를 정리하고 주간 보고서를 작성하거나 이메일을 다듬는 일을 돕는다. **개인 비서**에서는 AI 연결 없이 일정과 메모를 기록하고 찾을 수 있다.
+
+**[사용 가이드](docs/user-guide.md)** · [다운로드](https://github.com/Raphiser/Vibdle/releases) · [회의 메모로 첫 문서 만들기](docs/user-guide.md#회의-메모를-표로-정리하기)
+
+![Vibdle Local 메인 화면의 입력창과 회의 메모 정리, 주간 보고 작성, 이메일 다듬기 버튼](docs/images/vibdle-home.png)
 
 Vibdle(비들)은 Rust 기반 생성형 AI 도구다. **Vibdle Local**은 PC 또는 내부망의 vLLM·SGLang 서버에 연결한다. **Vibdle API**는 내 PC에서 실행하며 본인 키로 OpenRouter, OpenAI, Anthropic 중 한 곳에 연결한다. 두 버전 모두 별도의 클라우드 인프라 계정이 필요 없다. 웹 UI와 CLI에서 MCP, 스킬, REST API를 사용하고, 복잡한 업무는 최대 3개의 서브 에이전트가 동시에 처리한다. 모델별 진단 결과와 실행 설정은 기기에 저장한다.
 
@@ -127,7 +131,7 @@ Vibdle은 독립적인 오픈소스 프로젝트다. API 키와 모델을 제공
 
 첫 전송 확인창에서 제공사와 모델, 실제 이전 대화 쌍 수, 첨부 목록을 확인한다. **보낼 질문 확인**을 펼치면 조합된 질문을 볼 수 있다. 같은 대화에서 같은 모델로 보내는 일반 후속 질문은 바로 전송한다. 첨부, 모델 변경, 제공사 변경, 새 대화에는 다시 확인한다.
 
-Apple Silicon Mac에서 `dist/Vibdle-API-macOS-arm64.zip`을 풀고 **Vibdle API.command**를 실행한다. 이 작업 폴더에서도 같은 파일을 실행할 수 있다. 실행 파일과 옆의 `dist` 폴더를 함께 둔다.
+Apple Silicon Mac에서 `Vibdle-API-macOS-arm64.zip`을 풀고 **Vibdle API.command**를 실행한다. 이 작업 폴더에서도 같은 파일을 실행할 수 있다. 실행 파일과 옆의 `dist` 폴더를 함께 둔다.
 
 1. **API 선택 및 키 등록**에서 OpenRouter, OpenAI, Anthropic 중 한 곳을 고른다. 처음에는 **OpenRouter**가 선택된다. 접속 주소와 약관, 개인정보처리방침, 비용을 확인한다. 시작·새로고침·제공사 선택만으로 모델 목록을 요청하지 않는다. 마지막 제공사와 모델을 복원해도 연결은 다시 확인한다.
 2. 선택한 제공사의 키를 입력하고 **macOS 키체인에 저장**이 체크된 상태에서 **API 키 적용 및 연결**을 누른다. 이미 등록했다면 **연결하고 모델 조회**를 누른다. OpenAI와 Anthropic은 목록 조회에 키를 보내고 OpenRouter 공개 목록에는 키를 보내지 않는다. 다음 실행부터 같은 Mac 계정에서 자동으로 불러온다. 이번에만 쓸 키는 저장 체크를 해제한다. 기존 버전에서 메모리에만 보관했던 키는 새 버전에서 한 번 등록한다.
@@ -234,7 +238,7 @@ CLI에서는 `VIBDLE_LANGUAGE=auto`(기본) 또는 `VIBDLE_LANGUAGE=ko-en`을 �
 
 ## 폐쇄망에서 사용하기
 
-Apple Silicon Mac에서는 `dist/Vibdle-Local-macOS-arm64.zip`을 풀고 **Vibdle Local.command**를 연다. Windows에서는 [Windows x64 설치 파일](#windows-x64-설치)을 사용한다. 단일 서버는 **사내 AI 연결**에서 설정한다. 관리자는 `VIBDLE_LOCAL_BASE_URL`과 `VIBDLE_DEFAULT_MODEL`을 배포 환경에 지정할 수 있다. 모델 목록에 있는 ID만 기본값으로 적용된다. 연결이 끊기면 **담당자에게 전달할 오류 복사**로 주소, 키, 문서가 빠진 증상만 복사할 수 있다. 여러 서버는 **고급 설정 → 폐쇄망 LLM 서버 관리**에서 다음 순서로 설정한다.
+Apple Silicon Mac에서는 `Vibdle-Local-macOS-arm64.zip`을 풀고 **Vibdle Local.command**를 연다. Windows에서는 [Windows x64 설치 파일](#windows-x64-설치)을 사용한다. 단일 서버는 **사내 AI 연결**에서 설정한다. 관리자는 `VIBDLE_LOCAL_BASE_URL`과 `VIBDLE_DEFAULT_MODEL`을 배포 환경에 지정할 수 있다. 모델 목록에 있는 ID만 기본값으로 적용된다. 연결이 끊기면 **담당자에게 전달할 오류 복사**로 주소, 키, 문서가 빠진 증상만 복사할 수 있다. 여러 서버는 **고급 설정 → 폐쇄망 LLM 서버 관리**에서 다음 순서로 설정한다.
 
 **인증 키 보호**를 위해 다른 PC는 신뢰할 수 있는 인증서가 있는 HTTPS 주소를 사용한다. Local 모델과 REST·MCP 도구는 루프백 밖으로 키를 보내는 HTTP 요청을 차단한다. 인증 없는 사설망 HTTP도 질문·첨부 내용·응답이 암호화되지 않는다. 같은 기기의 루프백에서는 HTTP를 쓸 수 있다.
 

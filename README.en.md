@@ -2,7 +2,11 @@
 
 [한국어](README.md) · **English** · [Data, storage and deletion](PRIVACY.md#english-summary) · [Security reports](https://github.com/Raphiser/Vibdle/security/policy)
 
-<img src="ui/app-icon.png" alt="Vibdle app icon" width="72" height="72">
+Turn meeting notes into action items, draft a weekly report or polish an email. The personal assistant can save and find schedules and notes even before you connect a model.
+
+**[User guide](docs/user-guide.en.md)** · [Download](https://github.com/Raphiser/Vibdle/releases) · [Try the meeting notes example](docs/user-guide.en.md#turn-meeting-notes-into-a-table)
+
+![Vibdle Local home screen with a message box and shortcuts for meeting notes, weekly reports and email](docs/images/vibdle-home.png)
 
 Vibdle is a Rust-based generative AI tool. **Vibdle Local** connects to a vLLM or SGLang server on your computer or internal network. **Vibdle API** runs on your computer and connects to OpenRouter, OpenAI or Anthropic with your own API key. Neither edition requires a cloud infrastructure account. The web UI and CLI support MCP, skills, and REST APIs. Vibdle can split a task across up to three concurrent subagents and saves model diagnostics and run settings on the device.
 
@@ -121,7 +125,7 @@ Vibdle is an independent open-source project. It ships without API keys or model
 
 The confirmation lists the provider, model, actual number of previous exchanges and attachments. Expand the prompt to check the assembled question. Ordinary follow-ups in the same chat with the same model use this approval. New chats, attachments and provider or model changes ask again.
 
-On an Apple Silicon Mac, extract `dist/Vibdle-API-macOS-arm64.zip` and run **Vibdle API.command**. You can also run the launcher from the project checkout. Keep it alongside the `dist` directory.
+On an Apple Silicon Mac, extract `Vibdle-API-macOS-arm64.zip` and run **Vibdle API.command**. You can also run the launcher from the project checkout. Keep it alongside the `dist` directory.
 
 1. Open **API 선택 및 키 등록** and choose OpenRouter, OpenAI or Anthropic. The first launch defaults to **OpenRouter**. Review the host, terms, privacy policy and costs. Opening the UI, reloading it or selecting a provider does not request its model list. Stored preferences alone do not authorize a connection.
 2. Enter the provider's key, leave **macOS 키체인에 저장** checked and click **API 키 적용 및 연결**. For a configured key, click **연결하고 모델 조회**. OpenAI and Anthropic receive the key when listing models. OpenRouter receives no key for the public list. Vibdle loads it automatically on subsequent launches under the same Mac account. Uncheck the box for a one-time key. Keys held only in memory by an earlier version need to be entered once in the new version.
@@ -230,7 +234,7 @@ In the CLI, use `VIBDLE_LANGUAGE=auto` (default) or `VIBDLE_LANGUAGE=ko-en`. Set
 
 When a different tab changes the server configuration, confirm the new destination before resending. Local API clients should send the retrieved `keyRevision` with server edits and model requests. An omitted revision is treated as the initial revision 0. A stale revision returns HTTP 409 and requires confirmation of the new destination.
 
-On Apple Silicon, extract `dist/Vibdle-Local-macOS-arm64.zip` and run **Vibdle Local.command**. On Windows, use the [Windows x64 installer](#installation-on-windows-x64). For a single server open **사내 AI 연결**. Administrators can set `VIBDLE_LOCAL_BASE_URL` and `VIBDLE_DEFAULT_MODEL` to preselect an available model. Manage multiple servers under **고급 설정 → 폐쇄망 LLM 서버 관리**.
+On Apple Silicon, extract `Vibdle-Local-macOS-arm64.zip` and run **Vibdle Local.command**. On Windows, use the [Windows x64 installer](#installation-on-windows-x64). For a single server open **사내 AI 연결**. Administrators can set `VIBDLE_LOCAL_BASE_URL` and `VIBDLE_DEFAULT_MODEL` to preselect an available model. Manage multiple servers under **고급 설정 → 폐쇄망 LLM 서버 관리**.
 
 **Protect credentials.** Use HTTPS with a trusted certificate for other machines. Local model servers and REST or MCP tools reject authenticated HTTP outside loopback. Unauthenticated intranet HTTP can expose prompts, attachments and results. HTTP on this computer's loopback address is supported.
 
