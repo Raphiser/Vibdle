@@ -1,0 +1,11 @@
+{
+  "name": "vibdle-browser-tests",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/turns.cjs tests/task-engine.cjs tests/office.cjs tests/document-recovery.cjs tests/review-verdict.cjs tests/short-copy.cjs tests/facts.cjs tests/personal.cjs tests/replay-goals.test.cjs",
+    "test:browser": "node tests/workspace.cjs && node tests/conversations-browser.cjs && node tests/personal-browser.cjs && node tests/cloud-browser.cjs && node tests/reliability-browser.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.64.1"
+  }
+}

@@ -1,0 +1,33 @@
+Vibdle by Raphiser · API · Windows x64
+생성형 AI로 답변을 작성합니다. 중요한 내용은 원문과 대조하세요.
+
+1. 시작 메뉴에서 Vibdle API를 실행하면 기본 브라우저에 화면이 열립니다.
+   자동으로 열리지 않으면 Vibdle 명령 창에 표시된 127.0.0.1 주소를 브라우저에 입력하세요.
+
+2. API 선택 및 키 등록을 누르고 OpenRouter, OpenAI, Anthropic 중 한 곳을 선택하세요.
+   해당 제공사에서 발급받은 본인의 API 키를 입력한 뒤 API 키 적용을 누르고 사용할 모델을 선택하세요.
+   Windows 자격 증명 관리자에 저장을 선택하면 다음 실행에서도 키를 사용할 수 있습니다.
+   이번 실행에서만 키를 사용하려면 저장 옵션을 해제하세요.
+
+3. 설치와 화면 열기는 인터넷 연결 없이 가능합니다. 외부 모델을 사용하려면 인터넷 연결이 필요합니다.
+   시작 시 OpenRouter의 공개 모델 목록을 조회할 수 있습니다.
+   전송 전에 제공사, 모델과 보낼 자료를 확인하세요. 요청과 이전 대화, 첨부 내용, 도구 결과가
+   외부 제공사로 전송될 수 있으며 제공사의 요금 정책에 따라 비용이 발생할 수 있습니다.
+   외부 전송이 허용되지 않는 자료는 입력하지 마세요.
+   OpenRouter는 만 18세 이상만 이용할 수 있습니다. 선택한 모델의 제공사 약관도 확인하세요.
+   OpenRouter   https://openrouter.ai/terms
+   OpenAI       https://openai.com/policies/services-agreement/
+   Anthropic    https://www.anthropic.com/legal/commercial-terms
+
+4. 실행을 끝내려면 Vibdle 명령 창에서 Ctrl+C를 누르거나 그 창을 닫으세요.
+   브라우저 탭을 닫아도 Vibdle은 계속 실행됩니다.
+
+새로 설치할 때 기본 경로는 %LOCALAPPDATA%\Programs\Vibdle API입니다.
+이전 버전에서 업그레이드하면 기존 설치 경로를 유지합니다.
+설정과 기록은 기존 버전과 호환되도록 %LOCALAPPDATA%\Vibdle\openrouter에 따로 저장합니다.
+이 폴더의 업무 대화, 개인 비서 대화와 개인 기록 파일은 암호화되지 않습니다.
+저장한 키를 삭제하려면 API 연결 관리에서 제공사별로 등록한 키 지우기를 누르세요.
+Windows 설정의 설치된 앱 목록에서 Vibdle API를 제거해도 설정 폴더와 저장한 키는 유지됩니다.
+
+설치 폴더의 LICENSE.txt는 Vibdle의 MIT 라이선스입니다.
+licenses 폴더에는 Rust 의존성, Rust 표준 라이브러리, pstack, Lucide, Marked, DOMPurify, PDF.js와 core-js의 고지가 들어 있습니다.

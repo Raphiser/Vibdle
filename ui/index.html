@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="vibdle-token" content="__VIBDLE_TOKEN__">
+  <meta name="color-scheme" content="light dark">
+  <title>Vibdle by Raphiser · 워크스페이스</title>
+  <link rel="icon" type="image/png" href="app-icon.png">
+  <link rel="apple-touch-icon" href="app-icon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="icons.js" defer></script>
+  <link rel="stylesheet" href="workspace.css">
+  <link rel="stylesheet" href="desk.css">
+  <link rel="stylesheet" href="personal.css">
+  <script src="vendor/marked.umd.js" defer></script>
+  <script src="vendor/purify.min.js" defer></script>
+  <script src="files.js" defer></script>
+  <script src="task-engine.js" defer></script>
+  <script src="office.js" defer></script>
+  <script src="grounding.js" defer></script>
+  <script src="artifacts.js" defer></script>
+  <script src="quality.js" defer></script>
+  <script src="answers.js" defer></script>
+  <script src="turns.js" defer></script>
+  <script src="conversations.js" defer></script>
+  <script src="cloud.js" defer></script>
+  <script src="workspace.js" defer></script>
+  <script src="desk.js" defer></script>
+  <script src="guidance.js" defer></script>
+  <script src="personal-language.js" defer></script>
+  <script src="personal.js" defer></script>
+  <script src="app.js" defer></script>
+  <script src="extensions.js" defer></script>
+</head>
+<body>
+  <div id="shell">
+    <aside id="sidebar" aria-label="대화 메뉴">
+      <header class="brand">
+        <img class="logo" src="app-icon.png" alt="" width="32" height="32">
+        <span class="brand-name" lang="en">Vibdle <small>by Raphiser</small></span>
+        <button class="icon push" type="button" data-do="left" aria-label="사이드바 접기" data-i="PanelLeft"></button>
+      </header>
+      <nav aria-label="워크스페이스">
+        <button data-do="new" class="new" data-live><i data-i="SquarePen"></i>새 대화<kbd id="shortcut">⌘ K</kbd></button>
+        <button data-do="find" data-live><i data-i="History"></i>최근 작업 · 대화 검색</button>
+        <button data-do="personal" data-live><i data-i="BookOpen"></i>개인 비서</button>
+        <button data-do="templates" data-live><i data-i="Library"></i>업무 양식</button>
+        <button data-do="tools" data-live><i data-i="Workflow"></i>업무 도구</button>
+      </nav>
+      <div class="sidebody">
+        <div class="sidehead" data-live>연결</div>
+        <div data-live>
+          <button data-do="quick-connect" id="serversButton" hidden><i data-i="Network"></i>사내 AI 연결</button>
+          <button data-do="key" id="cloudButton" hidden><i data-i="Plug"></i>API 연결 관리</button>
+          <button data-do="advanced"><i data-i="SlidersHorizontal"></i>고급 설정</button>
+        </div>
+        <div class="sidehead" id="recentHeading">최근 대화 <span id="conversationState" role="status">이 기기에 저장</span></div>
+        <div id="recent"></div>
+      </div>
+      <footer class="profile">
+        <span class="avatar" aria-hidden="true"><img class="logo" src="app-icon.png" alt="" width="24" height="24"></span>
+        <div>워크스페이스<span id="profileDetail">Vibdle</span></div>
+        <button class="icon push" data-do="settings" title="설정" aria-label="설정" data-i="Settings"></button>
+      </footer>
+    </aside>
+    <main>
+      <header class="top">
+        <button class="icon openleft" data-do="left" title="메뉴 열기" aria-label="메뉴 열기" aria-controls="sidebar" data-i="PanelLeft"></button>
+        <span id="project" hidden></span>
+        <strong id="title">새 대화</strong>
+        <button data-do="personal" data-live class="personal-link" title="개인 비서" aria-label="개인 비서"><i data-i="BookOpen"></i><span>개인 비서</span></button>
+        <button class="push connection" data-do="connect" id="connection"><span class="dot" id="connectionDot"></span><span id="sideProfile">연결 확인 중</span></button>
+        <button class="icon theme" data-do="theme"></button>
+        <button class="icon" title="대화 옵션" aria-label="대화 옵션" data-do="more" data-i="MoreHorizontal"></button>
+        <button class="icon openright" data-do="right" title="작업 진행 상황 열기" aria-label="작업 진행 상황 열기" aria-controls="monitor" data-i="PanelRight"></button>
+      </header>
+      <div id="scroll">
+        <div class="thread">
+          <section id="welcome" class="welcome" hidden>
+            <img class="welcome-mark" src="fold.png" alt="Vibdle의 캐릭터 Fold" width="112" height="112">
+            <h1>어떤 일을 도와드릴까요?</h1>
+            <p id="modeHelp">업무를 입력하면 Vibdle가 작업을 나누고 결과를 정리합니다.</p>
+            <button class="soft-button" data-do="key" id="setupKey" hidden><i data-i="Settings"></i>API 선택 및 키 등록</button>
+            <div id="connectHelp" hidden>
+              <button class="soft-button" id="reconnect" data-do="reconnect"><i data-i="RefreshCw"></i>다시 확인</button>
+              <button class="soft-button" data-do="connect" id="repair">연결 설정</button>
+            </div>
+            <div id="examples"></div>
+          </section>
+          <div id="messages" aria-label="대화" aria-live="polite" hidden></div>
+        </div>
+      </div>
+      <div class="composerWrap">
+        <button type="button" id="guideJump" hidden><i data-i="ArrowDown"></i>선택지 보기</button>
+        <div id="runBar" role="status" hidden></div>
+        <div id="notice" role="status" hidden></div>
+        <form class="composer" id="composer">
+          <input hidden type="file" id="upload" multiple accept=".txt,.md,.csv,.tsv,.json,.xlsx,.docx,.pdf,.png,.jpg,.jpeg,.webp">
+          <div id="attachments" hidden></div>
+          <textarea id="prompt" rows="1" aria-label="메시지" aria-describedby="composerHint" placeholder="Vibdle에게 메시지를 보내세요"></textarea>
+          <div class="actions">
+            <button type="button" data-do="attach" data-live data-i="Paperclip" title="파일 첨부" aria-label="파일 첨부"></button>
+            <div class="mode-tabs" id="modeTabs" role="group" aria-label="실행 모드">
+              <button type="button" data-do="choose-mode" data-id="chat">기본</button>
+              <button type="button" data-do="choose-mode" data-id="work">자동</button>
+              <button type="button" data-do="choose-mode" data-id="deep"><i data-i="ListChecks"></i>심층 검증</button>
+              <button type="button" data-do="mode" title="모드 안내와 수동 분할" aria-label="모드 안내와 수동 분할"><i data-i="ChevronDown"></i></button>
+            </div>
+            <button type="button" class="mode" data-do="mode" title="답변 방식 선택"><i data-i="MessageSquare" id="modeIcon"></i><span id="mode">자동</span><i data-i="ChevronDown"></i></button>
+            <button type="button" class="tokens push" data-do="tokens" id="budgetButton" aria-label="토큰 설정"><i data-i="Gauge"></i><span id="budgetValue"></span></button>
+            <button type="button" class="model" data-do="models"><span id="model">모델 선택</span><i data-i="ChevronDown"></i></button>
+            <button type="button" data-do="templates" class="quick-template" title="업무 양식 선택" aria-label="업무 양식 선택"><i data-i="Library"></i><span>양식</span></button>
+            <button type="submit" id="send" title="보내기" aria-label="보내기" data-i="ArrowUp" disabled></button>
+          </div>
+          <div id="composerHint" class="sr-only"></div>
+        </form>
+        <div class="foot">
+          <span id="footProfile"></span>
+          <span class="spacer" aria-hidden="true">/</span><span id="footNote"></span>
+        </div>
+      </div>
+    </main>
+    <aside id="monitor" aria-label="실행 현황">
+      <header class="rhead"><i data-i="Network"></i>작업 진행 상황<button class="icon push" data-do="right" title="패널 닫기" aria-label="패널 닫기" data-i="PanelRightClose"></button></header>
+      <section id="loadPanel" aria-label="폐쇄망 서버 부하" hidden>
+        <div class="group">서버 부하
+          <time class="push" id="loadTime">확인 중</time>
+          <button class="icon" id="loadRefresh" title="서버 부하 새로고침" aria-label="서버 부하 새로고침" data-i="RefreshCw"></button>
+        </div>
+        <div class="load-scroll">
+          <table aria-label="서버별 실행 및 대기 요청과 Vibdle 배정 수">
+            <thead><tr><th scope="col">서버</th><th scope="col">실행</th><th scope="col">대기</th><th scope="col" title="현재 Vibdle 엔진이 배정한 작업 수">Vibdle</th></tr></thead>
+            <tbody id="loadRows"></tbody>
+          </table>
+        </div>
+        <div id="loadNote"></div>
+      </section>
+      <div id="tasks"></div>
+    </aside>
+    <button id="scrim" aria-label="열린 패널 닫기" data-do="scrim" hidden></button>
+  </div>
+  <section id="personal" aria-label="개인 비서" hidden>
+    <header>
+      <button id="backToDesk" title="업무로 돌아가기" aria-label="업무로 돌아가기"><i data-i="ArrowRight"></i><span>업무로</span></button>
+      <strong>개인 비서</strong>
+      <button id="personalNew" class="push" aria-label="새 대화" title="새 대화"><i data-i="SquarePen"></i><span>새 대화</span></button>
+      <button id="personalHistory" aria-label="이전 대화" title="이전 대화"><i data-i="MessageSquare"></i><span>이전 대화</span></button>
+      <button id="personalLibrary"><i data-i="Library"></i>기록함</button>
+      <button class="icon theme" data-do="theme"></button>
+    </header>
+    <div id="personalScroll">
+      <div id="personalIntro">
+        <img src="fold.png" alt="" width="88" height="88">
+        <div id="personalToday"></div>
+        <h1>무엇을 기억해 둘까요?</h1>
+        <p>일정과 일기, 메모를 이 기기에 저장해요.<br>새 대화를 시작해도 다시 물어볼 수 있어요.</p>
+        <div id="personalExamples"></div>
+      </div>
+      <div id="personalMessages" role="log" aria-label="개인 비서 대화"></div>
+    </div>
+    <div class="personal-bottom">
+      <form id="personalForm">
+        <textarea id="personalPrompt" rows="2" placeholder="내일 오후 3시에 치과 예약이 있어" aria-label="개인 비서에게 메시지" aria-describedby="personalNote"></textarea>
+        <div class="personal-tools">
+          <button type="button" id="personalAsk">오늘 일정</button>
+          <button type="button" id="personalRecent">최근 기록</button>
+          <button type="submit" id="personalSend" class="push" data-i="ArrowUp" aria-label="보내기" title="보내기" disabled></button>
+        </div>
+      </form>
+      <div id="personalNote" role="status"></div>
+    </div>
+  </section>
+  <dialog id="modal" aria-labelledby="modalTitle">
+    <header>
+      <strong id="modalTitle"></strong>
+      <div class="push"></div>
+      <button class="icon theme" data-do="theme"></button>
+      <button class="icon" title="닫기" aria-label="닫기" data-do="close" data-i="X"></button>
+    </header>
+    <div id="content"></div>
+  </dialog>
+</body>
+</html>

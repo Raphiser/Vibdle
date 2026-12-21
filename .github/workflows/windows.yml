@@ -1,0 +1,137 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  browser:
+    # A relative reusable workflow always runs against the same checkout.
+    uses: ./.github/workflows/browser.yml
+  installer:
+    name: ${{ matrix.edition }} installer (Windows x64)
+    needs: browser
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: local
+            edition: Local
+            command: local
+            features: --no-default-features
+            folder: local
+          - profile: cloud
+            edition: API
+            command: api
+            features: --features=cloud
+            folder: openrouter
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: "1"
+      VIBDLE_TEST_VAULT: '0'
+      VIBDLE_KEY_STORAGE: memory
+      VIBDLE_AUTO_DIAGNOSE: '0'
+      INSTALLER: dist/windows/${{ matrix.profile }}/Vibdle-${{ matrix.edition }}-Windows-x64-Setup.exe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          "VIBDLE_CONFIG_DIR=$env:RUNNER_TEMP\Vibdle test" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy,rust-docs
+          rustup default stable
+          rustc --version --verbose
+      - name: Check formatting and client scripts
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo fmt --check
+          node --check ui/app.js
+          node --check ui/extensions.js
+          node --check ui/icons.js
+          node --check ui/answers.js
+          node --check ui/office.js
+          node --check ui/artifacts.js
+          node --check ui/quality.js
+          node --check ui/personal.js
+          node --check ui/cloud.js
+          node --check ui/conversations.js
+          node --check tests/conversations-browser.cjs
+          node --test tests/task-engine.cjs tests/office.cjs tests/personal.cjs
+          node --check ui/guidance.js
+          node --check ui/files.js
+          node --check ui/workspace.js
+          node --check tests/workspace.cjs
+          node --check tests/live-guidance.cjs
+      - name: Lint the selected build
+        run: cargo clippy --locked ${{ matrix.features }} --all-targets -- -D warnings
+      - name: Run Rust unit and integration tests with loopback servers
+        run: cargo test --locked ${{ matrix.features }} -- --test-threads=1
+      - name: Build the selected executable for Windows x64
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked ${{ matrix.features }} --target x86_64-pc-windows-msvc
+      - name: Verify the executable and embedded skills
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path target/x86_64-pc-windows-msvc/release/vibdle.exe
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP '테스트 사용자'
+          Remove-Item Env:VIBDLE_CONFIG_DIR
+          Remove-Item Env:RIZZ_CONFIG_DIR -ErrorAction SilentlyContinue
+          Remove-Item Env:HOME -ErrorAction SilentlyContinue
+          $info = & $exe ${{ matrix.command }} extensions
+          if ($LASTEXITCODE -ne 0) { throw 'Could not load extensions' }
+          $manifest = $info | ConvertFrom-Json
+          if ('brief' -notin $manifest.skills.id -or $manifest.defaultSkill.id -ne 'vibdle-core') { throw 'Missing built-in skills' }
+          if ($manifest.directory -ne (Join-Path $env:LOCALAPPDATA 'Vibdle\${{ matrix.folder }}')) { throw 'Unexpected Windows profile path' }
+          $help = & $exe --help 2>&1
+          if ($LASTEXITCODE -ne 0 -or (("$help" -match 'Vibdle API') -ne ('${{ matrix.profile }}' -eq 'cloud'))) { throw 'Unexpected build profile' }
+      - name: Check that the executable needs no C++ redistributable
+        shell: pwsh
+        run: |
+          $vswhere = Join-Path "${env:ProgramFiles(x86)}" 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $dumpbin = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'Visual Studio dumpbin not found' }
+          $exe = Resolve-Path target/x86_64-pc-windows-msvc/release/vibdle.exe
+          $imports = & $dumpbin /DEPENDENTS $exe.Path
+          if ($LASTEXITCODE -ne 0) { throw 'Could not inspect executable imports' }
+          $imports | Write-Output
+          if ($imports -match '(?i)(vcruntime|msvcp|concrt|msvcr|api-ms-win-crt-|WebView2Loader).*\.dll') {
+            throw 'The executable depends on an extra runtime.'
+          }
+      - name: Build the standalone installer and record notice hashes
+        shell: pwsh
+        run: |
+          ./packaging/windows/package.ps1 -Profile ${{ matrix.profile }} -EnginePath target/x86_64-pc-windows-msvc/release/vibdle.exe -OutputDirectory dist/windows/${{ matrix.profile }}
+          Get-FileHash -Algorithm SHA256 -Path $env:INSTALLER, 'dist/windows/${{ matrix.profile }}/notices/*', 'ui/vendor/*-LICENSE.txt', 'target/x86_64-pc-windows-msvc/release/vibdle.exe' | ForEach-Object { Write-Output "$($_.Hash)  $(Split-Path $_.Path -Leaf)" }
+      - name: Prepare the browser used by the installation test
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          npm ci --ignore-scripts
+          ./node_modules/.bin/playwright.cmd install chromium
+      - name: Install, verify notices, start the UI in Chromium and uninstall
+        shell: pwsh
+        env:
+          VIBDLE_TEST_BROWSER: chromium
+        run: |
+          ./packaging/windows/smoke-test.ps1 -Profile ${{ matrix.profile }} -InstallerPath $env:INSTALLER
+      - name: Upload Windows x64 installer
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          path: ${{ env.INSTALLER }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,433 @@
+mod adaptation;
+#[cfg(feature = "cloud")]
+mod cloud;
+use crate::{completion, tokens};
+pub(crate) use adaptation::{Auxiliary, ProposalSettings};
+#[cfg(feature = "cloud")]
+pub use cloud::Cloud;
+use reqwest::{
+    Url,
+    blocking::{Client, ClientBuilder, Request},
+    redirect::Policy,
+};
+use serde_json::Value;
+use std::{
+    io::{BufReader, Read},
+    net::{IpAddr, ToSocketAddrs},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+type Result<T> = std::result::Result<T, String>;
+
+pub struct Provider {
+    #[cfg(feature = "cloud")]
+    cloud: Option<Cloud>,
+    models: Mutex<std::collections::HashMap<String, adaptation::Model>>,
+    client: Client,
+    base: Url,
+    token: Option<String>,
+    retry_after: Arc<Mutex<Option<Instant>>>,
+    diagnostic_calls: Option<std::sync::atomic::AtomicUsize>,
+}
+
+fn client() -> ClientBuilder {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(900))
+        .user_agent("Vibdle/0.1")
+}
+
+pub(crate) fn internal(ip: IpAddr) -> bool {
+    match ip.to_canonical() {
+        IpAddr::V4(v) => v.is_loopback() || v.is_private(),
+        IpAddr::V6(v) => v.is_loopback() || v.is_unique_local(),
+    }
+}
+
+impl Provider {
+    pub fn local() -> Result<Self> {
+        let base = crate::app_env::var("LOCAL_BASE_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into());
+        Self::intranet(&base, crate::app_env::var("LOCAL_API_KEY").ok())
+    }
+
+    pub fn intranet(address: &str, token: Option<String>) -> Result<Self> {
+        let base = Url::parse(&format!("{}/", address.trim_end_matches('/')))
+            .map_err(|_| "VIBDLE_LOCAL_BASE_URL 주소 오류")?;
+        if !matches!(base.scheme(), "http" | "https")
+            || !base.username().is_empty()
+            || base.password().is_some()
+            || base.query().is_some()
+            || base.fragment().is_some()
+            || !base.path().ends_with("/v1/")
+        {
+            return Err("인증정보, 쿼리 없이 /v1로 끝나는 폐쇄망 서버 주소를 입력하세요.".into());
+        }
+        let host = base.host_str().ok_or("호스트가 없습니다.")?;
+        let name = host.trim_matches(['[', ']']);
+        let port = base.port_or_known_default().ok_or("잘못된 포트입니다.")?;
+        let addresses: Vec<_> = (name, port)
+            .to_socket_addrs()
+            .map_err(|_| "폐쇄망 서버 주소를 확인하세요.")?
+            .collect();
+        if addresses.is_empty() || !addresses.iter().all(|addr| internal(addr.ip())) {
+            return Err("로컬 모드에서는 루프백과 사설 IP만 허용됩니다.".into());
+        }
+        // Pin DNS to the validated addresses, including subsequent turns.
+        let builder = if base.domain().is_some() {
+            client().resolve_to_addrs(host, &addresses)
+        } else {
+            client()
+        };
+        Self::new(builder, base, token)
+    }
+
+    pub fn server_name(&self) -> &'static str {
+        #[cfg(feature = "cloud")]
+        if let Some(service) = self.cloud {
+            return service.name();
+        }
+        "기본 서버"
+    }
+
+    fn new(builder: ClientBuilder, base: Url, token: Option<String>) -> Result<Self> {
+        let client = builder.build().map_err(|_| "HTTP 클라이언트 초기화 실패")?;
+        Ok(Self {
+            #[cfg(feature = "cloud")]
+            cloud: None,
+            models: Default::default(),
+            client,
+            base,
+            token,
+            diagnostic_calls: None,
+            retry_after: Default::default(),
+        })
+    }
+
+    pub fn endpoint(&self) -> &str {
+        self.base.as_str()
+    }
+
+    pub fn diagnostic_session(&self) -> Self {
+        Self {
+            #[cfg(feature = "cloud")]
+            cloud: self.cloud,
+            models: Default::default(),
+            client: self.client.clone(),
+            base: self.base.clone(),
+            token: self.token.clone(),
+            diagnostic_calls: Some(Default::default()),
+            retry_after: self.retry_after.clone(),
+        }
+    }
+    pub fn attempts(&self) -> usize {
+        self.diagnostic_calls
+            .as_ref()
+            .map_or(0, |n| n.load(std::sync::atomic::Ordering::Relaxed))
+    }
+
+    fn request(&self, body: Option<&Value>) -> Result<Request> {
+        #[cfg(feature = "cloud")]
+        if let Some(service) = self.cloud {
+            return service
+                .request(self, body)?
+                .build()
+                .map_err(|_| "요청 생성 실패. 인증 키 형식을 확인하세요.".into());
+        }
+        let mut builder = match body {
+            Some(payload) => self
+                .client
+                .post(self.base.join("chat/completions").unwrap())
+                .json(payload),
+            None => self.client.get(self.base.join("models").unwrap()),
+        };
+        if let Some(token) = &self.token {
+            builder = builder.bearer_auth(token);
+        }
+        builder
+            .build()
+            .map_err(|_| "요청 생성 실패. 인증 키 형식을 확인하세요.".into())
+    }
+
+    pub fn cooling_down(&self) -> bool {
+        self.retry_after
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t > Instant::now())
+    }
+    fn pause(&self) {
+        *self.retry_after.lock().unwrap() = Some(Instant::now() + Duration::from_secs(10));
+    }
+    fn send(
+        &self,
+        body: Option<&Value>,
+        current: &dyn Fn() -> Result<()>,
+    ) -> Result<reqwest::blocking::Response> {
+        let response = self.transmit(body, None, current)?;
+        if !response.status().is_success() {
+            return Err(status_error(response.status().as_u16()));
+        }
+        Ok(response)
+    }
+
+    fn transmit(
+        &self,
+        body: Option<&Value>,
+        optional: Option<Duration>,
+        current: &dyn Fn() -> Result<()>,
+    ) -> Result<reqwest::blocking::Response> {
+        let mut request = self.request(body)?;
+        if let Some(timeout) = optional {
+            *request.timeout_mut() = Some(timeout);
+        } else if body.is_none() {
+            *request.timeout_mut() = Some(Duration::from_secs(25));
+        } else if let Some(calls) = &self.diagnostic_calls {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 5 {
+                return Err("진단 요청 횟수 초과".into());
+            }
+            *request.timeout_mut() = Some(Duration::from_secs(90));
+        }
+        // A request may have been stopped, or its connection replaced, while
+        // waiting for an earlier attempt's parameter rejection.
+        current()?;
+        let response = self.client.execute(request).map_err(|e| {
+            if body.is_some() && optional.is_none() {
+                self.pause();
+            }
+            if e.is_timeout() {
+                "모델 서버 응답 시간 초과"
+            } else {
+                "서버 연결 실패. 주소, TLS 인증서와 네트워크를 확인하세요."
+            }
+        })?;
+        let status = response.status();
+        if body.is_some()
+            && optional.is_none()
+            && (status.is_server_error() || status.as_u16() == 429)
+        {
+            self.pause();
+        }
+        if !(status.is_success() || body.is_some() && matches!(status.as_u16(), 400 | 422)) {
+            return Err(status_error(status.as_u16()));
+        }
+        Ok(response)
+    }
+
+    fn data(response: reqwest::blocking::Response) -> Result<Value> {
+        let mut bytes = Vec::new();
+        const LIMIT: u64 = completion::BYTE_LIMIT;
+        response
+            .take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "응답 수신 실패")?;
+        if bytes.len() as u64 > LIMIT {
+            return Err("응답 크기 제한 초과".into());
+        }
+        let data: Value = serde_json::from_slice(&bytes).map_err(|_| "서버 JSON 응답 오류")?;
+        if !data["error"].is_null() {
+            return Err("모델이 요청 처리에 실패했습니다.".into());
+        }
+        Ok(data)
+    }
+
+    fn parse_catalog(&self, data: Value) -> Result<tokens::Catalog> {
+        #[cfg(feature = "cloud")]
+        if let Some(service) = self.cloud {
+            return service.catalog(data);
+        }
+        tokens::catalog(&data)
+    }
+
+    pub fn catalog(&self) -> Result<tokens::Catalog> {
+        self.parse_catalog(Self::data(self.send(None, &|| Ok(()))?)?)
+    }
+
+    pub fn quick_catalog(&self) -> Result<tokens::Catalog> {
+        let mut req = self.request(None)?;
+        *req.timeout_mut() = Some(Duration::from_secs(2));
+        let response = self
+            .client
+            .execute(req)
+            .map_err(|_| "모델 목록 연결 실패")?;
+        if !response.status().is_success() {
+            return Err(status_error(response.status().as_u16()));
+        }
+        self.parse_catalog(Self::data(response)?)
+    }
+    pub fn metrics(&self) -> Option<String> {
+        let mut req = self.request(None).ok()?;
+        *req.url_mut() = self.base.join("../metrics").ok()?;
+        *req.timeout_mut() = Some(Duration::from_millis(900));
+        let response = self.client.execute(req).ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let mut data = String::new();
+        const LIMIT: u64 = 4 * 1024 * 1024;
+        response.take(LIMIT + 1).read_to_string(&mut data).ok()?;
+        (data.len() as u64 <= LIMIT).then_some(data)
+    }
+    pub fn session_token(&self) -> Option<String> {
+        self.token.clone()
+    }
+
+    pub fn generate(
+        &self,
+        body: Value,
+        current: &dyn Fn() -> Result<()>,
+        emit: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Value> {
+        self.complete(body, None, current, emit)
+    }
+
+    fn complete(
+        &self,
+        mut body: Value,
+        deadline: Option<Instant>,
+        current: &dyn Fn() -> Result<()>,
+        emit: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Value> {
+        let mut changes = 0;
+        let response = loop {
+            self.adapt(&mut body);
+            let timeout = deadline
+                .map(|end| {
+                    end.checked_duration_since(Instant::now())
+                        .ok_or("모델 서버 응답 시간 초과")
+                })
+                .transpose()?;
+            let response = self.transmit(Some(&body), timeout, current)?;
+            let code = response.status().as_u16();
+            if !matches!(code, 400 | 422) {
+                break response;
+            }
+            // Do not update later requests' compatibility preferences from
+            // an attempt that was already cancelled while waiting for headers.
+            current()?;
+            if changes >= 2
+                || self.diagnostic_calls.is_some()
+                || !self.rejected_parameter(&body, response)
+            {
+                return Err(status_error(code));
+            }
+            changes += 1;
+        };
+        let limit = body["max_tokens"]
+            .as_u64()
+            .or_else(|| body["max_completion_tokens"].as_u64())
+            .ok_or("출력 한도 누락")? as u32;
+        if response
+            .headers()
+            .get("content-type")
+            .and_then(|header| header.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/event-stream"))
+        {
+            completion::events(BufReader::new(response), limit, emit)
+        } else {
+            completion::json_reply(&Self::data(response)?, limit)
+        }
+    }
+
+    // Some compatible servers deliver SSE even when stream=false. Consume
+    // either encoding privately, without weakening the answer's error policy.
+    pub(crate) fn suggestions(
+        &self,
+        body: Value,
+        deadline: Instant,
+        current: &dyn Fn() -> Result<()>,
+    ) -> Result<Value> {
+        self.complete(body, Some(deadline), current, |_| Ok(()))
+    }
+
+    pub fn key_configured(&self) -> bool {
+        self.token.as_ref().is_some_and(|token| !token.is_empty())
+    }
+
+    pub fn probe_message(&self, body: Value) -> Result<Value> {
+        self.checked_probe(body, &|| Ok(()))
+    }
+
+    pub fn checked_probe(&self, body: Value, current: &dyn Fn() -> Result<()>) -> Result<Value> {
+        let data = Self::data(self.send(Some(&body), current)?)?;
+        let choice = &data["choices"][0];
+        match choice["finish_reason"].as_str() {
+            Some("stop" | "tool_calls") if choice["error"].is_null() => {
+                Ok(choice["message"].clone())
+            }
+            Some("length") => {
+                Err("진단 응답이 토큰 한도에 도달해 도구 실행을 중단했습니다.".into())
+            }
+            _ => Err("모델이 정상적으로 응답을 마치지 못했습니다.".into()),
+        }
+    }
+}
+
+// Never include raw upstream error bodies, headers or credentials in diagnostics.
+fn status_error(code: u16) -> String {
+    let help = match code {
+        300..=399 => "리디렉션 차단. 최종 서버 주소를 확인하세요.",
+        401 | 403 => "API 키와 접근 권한을 확인하세요.",
+        402 => "계정 크레딧 또는 사용 한도를 확인하세요.",
+        400 | 404 | 422 => "모델 ID, 주소와 도구 지원 여부를 확인하세요.",
+        429 => "요청 한도 초과. 잠시 후 다시 시도하세요.",
+        _ => "서버 요청 실패",
+    };
+    format!("HTTP {code} · {help}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn internal_only() {
+        for invalid in [
+            "https://8.8.8.8/v1",
+            "http://[::ffff:808:808]/v1",
+            "http://169.254.169.254/v1",
+            "http://secret@localhost/v1",
+            "http://localhost/v1?q",
+            "http://[2001:db8::1]/v1",
+            "file:///v1",
+        ] {
+            assert!(Provider::intranet(invalid, None).is_err(), "{invalid}");
+        }
+        for valid in [
+            "https://10.10.1.2/v1",
+            "http://[::1]:8000/v1/",
+            "http://localhost:8000/v1",
+        ] {
+            assert!(Provider::intranet(valid, None).is_ok(), "{valid}");
+        }
+    }
+    #[test]
+    fn local_request() {
+        let p = Provider::intranet("http://127.0.0.1:30000/v1", None).unwrap();
+        assert_eq!(p.request(None).unwrap().url().path(), "/v1/models");
+        let req = p.request(Some(&json!({}))).unwrap();
+        assert_eq!(
+            req.url().as_str(),
+            "http://127.0.0.1:30000/v1/chat/completions"
+        );
+        assert!(!req.headers().contains_key("authorization"));
+    }
+    #[cfg(feature = "cloud")]
+    #[test]
+    fn fixed_openrouter_route() {
+        let p = Cloud::OpenRouter.connect(Some("demo".into())).unwrap();
+        let req = p.request(Some(&json!({"model":"demo/qwen"}))).unwrap();
+        assert_eq!(
+            req.url().as_str(),
+            "https://openrouter.ai/api/v1/chat/completions"
+        );
+        assert_eq!(req.headers()["authorization"], "Bearer demo");
+        assert_eq!(req.method(), "POST");
+        assert_eq!(
+            p.request(None).unwrap().url().as_str(),
+            "https://openrouter.ai/api/v1/models"
+        );
+    }
+}

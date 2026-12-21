@@ -1,0 +1,643 @@
+//! Private OpenAI-compatible servers. Only discovery and load checks fan out.
+//! Reserve a destination before sending prompts. Never replay a generation.
+use crate::{
+    Result, model_state,
+    provider::Provider,
+    tokens::{Catalog, Limits},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    fs,
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const AUTO: &str = "@vibdle-auto";
+pub const NO_IMAGE: &str = "이 모델은 이미지를 읽을 수 없어요. 이미지 지원 모델을 선택해 주세요.";
+
+pub fn is_auto(model: &str) -> bool {
+    matches!(model, AUTO | "@rizz-auto")
+}
+const FILE: &str = "servers-v1.json";
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ServerSpec {
+    name: String,
+    url: String,
+    #[serde(default)]
+    model: String,
+    #[serde(default)]
+    requires_key: bool,
+    #[serde(default, skip_serializing)]
+    key: Option<String>,
+}
+struct Node {
+    spec: ServerSpec,
+    client: Result<Provider>,
+    active: Arc<AtomicUsize>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq)]
+struct Load {
+    waiting: usize,
+    running: usize,
+}
+
+fn metrics(text: &str) -> Option<Load> {
+    let mut totals = [None::<usize>; 2];
+    for line in text.lines().map(str::trim).filter(|s| !s.starts_with('#')) {
+        let end = line.find(['{', ' ', '\t']).unwrap_or(line.len());
+        let index = match &line[..end] {
+            "vllm:num_requests_waiting" | "sglang:num_queue_reqs" => 0,
+            "vllm:num_requests_running" | "sglang:num_running_reqs" => 1,
+            _ => continue,
+        };
+        let rest = &line[end..];
+        let rest = if rest.starts_with('{') {
+            rest.rsplit_once('}')?.1
+        } else {
+            rest
+        };
+        let number = rest.split_whitespace().next()?.parse::<f64>().ok()?;
+        if !number.is_finite() || !(0.0..=1e9).contains(&number) {
+            return None;
+        }
+        totals[index] = Some(
+            totals[index]
+                .unwrap_or(0)
+                .saturating_add(number.ceil() as usize),
+        );
+    }
+    Some(Load {
+        waiting: totals[0]?,
+        running: totals[1]?,
+    })
+}
+
+struct Sample {
+    catalog: Result<Catalog>,
+    load: Option<Load>,
+    elapsed_ms: u128,
+    baseline: usize,
+}
+impl Node {
+    fn load(&self) -> Option<Load> {
+        self.client
+            .as_ref()
+            .ok()
+            .and_then(Provider::metrics)
+            .and_then(|s| metrics(&s))
+    }
+
+    fn inspect(&self) -> Sample {
+        let start = Instant::now();
+        let baseline = self.active.load(Ordering::Relaxed);
+        let catalog = self
+            .client
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(Provider::quick_catalog);
+        let elapsed_ms = start.elapsed().as_millis();
+        let load = catalog.is_ok().then(|| self.load()).flatten();
+        Sample {
+            catalog,
+            load,
+            elapsed_ms,
+            baseline,
+        }
+    }
+    fn auto_model<'a>(&'a self, models: &'a Catalog) -> Option<&'a str> {
+        if self.spec.model.is_empty() {
+            if models.len() == 1 {
+                models.keys().next().map(String::as_str)
+            } else {
+                None
+            }
+        } else {
+            models
+                .contains_key(&self.spec.model)
+                .then_some(&self.spec.model)
+        }
+    }
+}
+#[derive(Default)]
+struct State {
+    updated: Option<Instant>,
+    samples: Vec<Sample>,
+    next: usize,
+}
+
+pub struct Router {
+    nodes: Vec<Node>,
+    state: Mutex<State>,
+    // A router belongs to exactly one connection and credential revision.
+    // Pooled deployments use their own live per-node samples instead.
+    single_catalog: Mutex<Option<Catalog>>,
+    monitor: Mutex<Monitor>,
+    scope: String,
+    configured: bool,
+}
+
+#[derive(Default)]
+struct Monitor {
+    updated: Option<Instant>,
+    samples: Vec<(bool, Option<Load>)>,
+}
+
+pub struct Route<'a> {
+    node: &'a Node,
+    pub model: String,
+    pub limits: Limits,
+    pub info: Option<Value>,
+}
+impl Route<'_> {
+    pub fn server(&self) -> &str {
+        &self.node.spec.name
+    }
+    pub fn destination(&self) -> Value {
+        json!({"server":self.server(),"model":self.model})
+    }
+
+    pub fn provider(&self) -> &Provider {
+        self.node.client.as_ref().expect("selected available node")
+    }
+    pub fn annotate(&self, value: &mut Value) {
+        if let Some(info) = &self.info {
+            value["route"] = info.clone();
+        }
+    }
+}
+impl Drop for Route<'_> {
+    fn drop(&mut self) {
+        self.node.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn add_model(catalog: &mut Catalog, model: &str, limits: Limits) {
+    let old = catalog.entry(model.to_string()).or_insert(limits);
+    if old.image != limits.image {
+        old.image = None;
+    }
+    old.context = old.context.into_iter().chain(limits.context).min();
+    old.output = old.output.into_iter().chain(limits.output).min();
+}
+
+impl Router {
+    pub fn single(provider: Provider) -> Self {
+        let scope = provider.endpoint().to_string();
+        let spec = ServerSpec {
+            name: provider.server_name().into(),
+            url: scope.trim_end_matches('/').into(),
+            model: String::new(),
+            requires_key: provider.key_configured(),
+            key: None,
+        };
+        Self {
+            nodes: vec![Node {
+                spec,
+                client: Ok(provider),
+                active: Arc::default(),
+            }],
+            scope,
+            configured: false,
+            state: Mutex::default(),
+            single_catalog: Mutex::default(),
+            monitor: Mutex::default(),
+        }
+    }
+    pub fn local() -> Result<Self> {
+        let path = model_state::profile_dir("local")?.join(FILE);
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Provider::local().map(Self::single);
+            }
+            Ok(m) if m.is_file() && m.len() < 131072 => (),
+            _ => return Err("폐쇄망 서버 설정 파일을 확인하세요.".into()),
+        }
+        let bytes = fs::read(path).map_err(|_| "폐쇄망 서버 설정 읽기 실패")?;
+        let specs = serde_json::from_slice(&bytes).map_err(|_| "servers-v1.json 형식 오류")?;
+        Self::configure(specs, None)
+    }
+    pub fn configure(specs: Vec<ServerSpec>, old: Option<&Self>) -> Result<Self> {
+        if specs.is_empty() {
+            return Provider::local().map(Self::single);
+        }
+        if specs.len() > 16 {
+            return Err("폐쇄망 서버는 최대 16대까지 등록할 수 있습니다.".into());
+        }
+        let mut nodes = vec![];
+        let mut urls = HashSet::new();
+        let mut names = HashSet::new();
+        let default_url = crate::app_env::var("LOCAL_BASE_URL")
+            .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into());
+        let default_url =
+            reqwest::Url::parse(&format!("{}/", default_url.trim_end_matches('/'))).ok();
+        for mut spec in specs {
+            spec.name = spec.name.trim().into();
+            spec.model = spec.model.trim().into();
+            if spec.name.is_empty()
+                || spec.name.len() > 120
+                || spec.name.contains(char::is_control)
+                || !names.insert(spec.name.clone())
+            {
+                return Err("중복되지 않는 서버 이름을 입력하세요.".into());
+            }
+            if is_auto(&spec.model)
+                || spec.model.len() > 512
+                || spec
+                    .model
+                    .contains(|c: char| c.is_whitespace() || c.is_control())
+            {
+                return Err("자동 선택에 사용할 모델 ID를 확인하세요.".into());
+            }
+            let url = reqwest::Url::parse(&format!("{}/", spec.url.trim().trim_end_matches('/')))
+                .map_err(|_| "서버 URL을 확인하세요.")?;
+            if url.as_str().len() > 2048 || !urls.insert(url.to_string()) {
+                return Err("서버 주소가 중복되거나 너무 깁니다.".into());
+            }
+            spec.url = url.as_str().trim_end_matches('/').into();
+            // Never send one host's credentials to a newly entered address.
+            let previous = old.and_then(|prev| prev.nodes.iter().find(|n| n.spec.url == spec.url));
+            let key = match spec.key.take() {
+                Some(k) if k.is_empty() => None,
+                Some(k) if k.len() <= 1024 && k.bytes().all(|b| b.is_ascii_graphic()) => Some(k),
+                Some(_) => return Err("API 키 형식을 확인하세요.".into()),
+                None => previous
+                    .and_then(|n| n.client.as_ref().ok()?.session_token())
+                    .or_else(|| {
+                        (default_url.as_ref() == Some(&url))
+                            .then(|| crate::app_env::var("LOCAL_API_KEY").ok())
+                            .flatten()
+                    }),
+            };
+            let has_key = key.is_some();
+            let client = Provider::intranet(&spec.url, key);
+            if old.is_some()
+                && let Err(e) = &client
+            {
+                return Err(format!("{} · {e}", spec.name));
+            }
+            let client = if spec.requires_key && !has_key {
+                Err("API 키를 다시 입력하세요.".into())
+            } else {
+                client
+            };
+            spec.requires_key = spec.requires_key || has_key;
+            nodes.push(Node {
+                spec,
+                client,
+                active: previous.map(|n| n.active.clone()).unwrap_or_default(),
+            });
+        }
+        let mut urls: Vec<_> = urls.into_iter().collect();
+        urls.sort();
+        let scope = if urls.len() == 1 {
+            urls.remove(0)
+        } else {
+            format!("pool:{}", json!(urls))
+        };
+        Ok(Self {
+            nodes,
+            state: Mutex::default(),
+            single_catalog: Mutex::default(),
+            monitor: Mutex::default(),
+            scope,
+            configured: true,
+        })
+    }
+    pub fn persist(&self) -> Result<()> {
+        let dir = model_state::profile_dir("local")?;
+        fs::create_dir_all(&dir).map_err(|_| "서버 설정 폴더 생성 실패")?;
+        let specs: Vec<_> = self
+            .nodes
+            .iter()
+            .filter(|_| self.configured)
+            .map(|n| &n.spec)
+            .collect();
+        let data = serde_json::to_vec_pretty(&specs).map_err(|_| "서버 설정 저장 실패")?;
+        model_state::replace_file(&dir, &dir.join(FILE), &data)
+    }
+    pub fn endpoint(&self) -> &str {
+        &self.scope
+    }
+    pub fn pooled(&self) -> bool {
+        self.configured
+    }
+    pub fn key_configured(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|n| n.client.as_ref().is_ok_and(Provider::key_configured))
+    }
+    fn snapshot(&self, force: bool) -> MutexGuard<'_, State> {
+        let mut state = self.state.lock().unwrap();
+        if force
+            || state
+                .updated
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            state.samples = thread::scope(|s| {
+                let handles = self
+                    .nodes
+                    .iter()
+                    .map(|node| s.spawn(|| node.inspect()))
+                    .collect::<Vec<_>>();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            state.updated = Some(Instant::now());
+        }
+        state
+    }
+    // Keep slow monitoring requests off the routing lock. Share measurements
+    // across tabs, but always read Vibdle's local reservations at response time.
+    pub fn live_load(&self) -> Value {
+        let mut monitor = self.monitor.lock().unwrap();
+        if monitor
+            .updated
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+        {
+            monitor.samples = thread::scope(|scope| {
+                let handles: Vec<_> = self
+                    .nodes
+                    .iter()
+                    .map(|node| {
+                        scope.spawn(|| {
+                            let load = node.load();
+                            let online = load.is_some()
+                                || node
+                                    .client
+                                    .as_ref()
+                                    .is_ok_and(|c| c.quick_catalog().is_ok());
+                            (online, load)
+                        })
+                    })
+                    .collect();
+                handles.into_iter().map(|h| h.join().unwrap()).collect()
+            });
+            monitor.updated = Some(Instant::now());
+        }
+        let rows: Vec<_> = self
+            .nodes
+            .iter()
+            .zip(&monitor.samples)
+            .map(|(node, (online, load))| {
+                json!({"server":node.spec.name, "online":online, "load":load,
+                "cooldown":node.client.as_ref().is_ok_and(Provider::cooling_down),
+                "inFlight":node.active.load(Ordering::Relaxed)})
+            })
+            .collect();
+        json!({"servers":rows})
+    }
+
+    pub fn status(&self) -> Value {
+        let state = self.snapshot(true);
+        let rows = self
+            .nodes
+            .iter()
+            .zip(&state.samples)
+            .map(|(node, s)| {
+                let models = s.catalog.as_ref().ok();
+                json!({
+                    "server": node.spec,
+                    "cooldown":node.client.as_ref().is_ok_and(Provider::cooling_down),
+                    "online":models.is_some(),
+                    "error":s.catalog.as_ref().err(),
+                    "models":models.map(|m|m.keys().collect::<Vec<_>>()),
+                    "autoModel":models.and_then(|m|node.auto_model(m)),
+                    "load":s.load,
+                    "inFlight":node.active.load(Ordering::Relaxed),
+                    "latency":s.elapsed_ms,
+                    "hasKey":node.client.as_ref().is_ok_and(Provider::key_configured)
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({"servers":rows,"configured":self.configured})
+    }
+    pub fn remember_catalog(&self, catalog: Catalog) {
+        if !self.configured {
+            *self.single_catalog.lock().unwrap() = Some(catalog);
+        }
+    }
+    pub fn model_limits(&self, model: &str) -> Limits {
+        if self.configured {
+            // route() resolves the actual selected server's limits.
+            return Limits::default();
+        }
+        // Concurrent agents share the first lookup, including a missing
+        // /models endpoint. An explicit listing or diagnosis can refresh it.
+        let mut cache = self.single_catalog.lock().unwrap();
+        let catalog = cache.get_or_insert_with(|| {
+            self.nodes[0]
+                .client
+                .as_ref()
+                .unwrap()
+                .quick_catalog()
+                .unwrap_or_default()
+        });
+        catalog.get(model).copied().unwrap_or_default()
+    }
+    pub fn catalog(&self) -> Result<Catalog> {
+        if !self.configured {
+            let mut cache = self.single_catalog.lock().unwrap();
+            let result = self.nodes[0].client.as_ref().unwrap().catalog();
+            match &result {
+                Ok(catalog) => *cache = Some(catalog.clone()),
+                Err(_) => {
+                    cache.get_or_insert_with(Catalog::new);
+                }
+            }
+            return result;
+        }
+        let state = self.snapshot(false);
+        let mut result = Catalog::new();
+        for (node, s) in self.nodes.iter().zip(&state.samples) {
+            let Ok(catalog) = &s.catalog else { continue };
+            for (model, limits) in catalog {
+                if !is_auto(model) {
+                    add_model(&mut result, model, *limits);
+                }
+            }
+            if let Some(model) = node.auto_model(catalog) {
+                add_model(&mut result, AUTO, catalog[model]);
+            }
+        }
+        if result.is_empty() {
+            return Err(
+                "연결 가능한 폐쇄망 서버가 없습니다. 폐쇄망 LLM 서버 설정을 확인하세요.".into(),
+            );
+        }
+        Ok(result)
+    }
+    pub fn models(&self) -> Result<Vec<String>> {
+        Ok(self.catalog()?.into_keys().collect())
+    }
+    // Pin the synthetic tests to the same deployment as the first request.
+    pub fn diagnostic_route(&self, server: &str, model: &str) -> Result<Route<'_>> {
+        let node = self
+            .nodes
+            .iter()
+            .find(|node| node.spec.name == server)
+            .ok_or("서버가 변경되었습니다.")?;
+        if node.client.as_ref().map_err(Clone::clone)?.cooling_down() {
+            return Err("서버 배정 일시 중지".into());
+        }
+        node.active.fetch_add(1, Ordering::Relaxed);
+        Ok(Route {
+            node,
+            model: model.into(),
+            limits: Limits::default(),
+            info: self
+                .configured
+                .then(|| json!({"server":server,"model":model})),
+        })
+    }
+
+    pub fn route(&self, model: &str, limits: Limits) -> Result<Route<'_>> {
+        self.route_for(model, limits, false)
+    }
+
+    pub fn route_for(&self, model: &str, limits: Limits, image: bool) -> Result<Route<'_>> {
+        if !self.configured {
+            if image && limits.image == Some(false) {
+                return Err(NO_IMAGE.into());
+            }
+            let node = &self.nodes[0];
+            node.active.fetch_add(1, Ordering::Relaxed);
+            return Ok(Route {
+                node,
+                model: model.into(),
+                limits,
+                info: None,
+            });
+        }
+        let mut state = self.snapshot(false);
+        if !is_auto(model)
+            && state.samples.iter().any(|s| s.catalog.is_ok())
+            && !state
+                .samples
+                .iter()
+                .any(|s| s.catalog.as_ref().is_ok_and(|c| c.contains_key(model)))
+        {
+            return Err(
+                "연결된 서버에서 이 모델을 찾을 수 없어요. 모델 목록에서 다시 선택하세요.".into(),
+            );
+        }
+        let mut unsupported = false;
+        let (i, node, id, limits, load) = self
+            .nodes
+            .iter()
+            .zip(&state.samples)
+            .enumerate()
+            .filter_map(|(i, (node, s))| {
+                let models = s.catalog.as_ref().ok()?;
+                if node.client.as_ref().ok()?.cooling_down() {
+                    return None;
+                }
+                let id = if is_auto(model) {
+                    node.auto_model(models)?
+                } else {
+                    model
+                };
+                let limits = *models.get(id)?;
+                if image && limits.image == Some(false) {
+                    unsupported = true;
+                    return None;
+                }
+                let active = node.active.load(Ordering::Relaxed);
+                let pending = active.saturating_sub(s.baseline);
+                let load = s.load.unwrap_or_default();
+                let busy = active.max(load.running.saturating_add(pending));
+                let turn = (i + self.nodes.len() - state.next) % self.nodes.len();
+                // Prefer confirmed vision support to unadvertised capabilities.
+                // Text-only requests retain the existing load/rotation order.
+                let score = (image && limits.image.is_none(), load.waiting, busy, s.load.is_none(), turn);
+                Some((score, i, node, id.to_string(), limits, s.load))
+            })
+            .min_by_key(|r| r.0)
+            .map(|(_, i, n, m, l, s)| (i, n, m, l, s))
+            .ok_or(if unsupported { NO_IMAGE } else {
+                "사용 가능한 폐쇄망 서버가 없습니다. 연결과 모델 ID를 확인하거나 10초 후 다시 시도하세요."
+            })?;
+        // Reservation and tie-break rotation are one operation across concurrent workers.
+        state.next = (i + 1) % self.nodes.len();
+        let active = node.active.fetch_add(1, Ordering::Relaxed);
+        let info = json!({"server":node.spec.name,"model":id,"load":load,"inFlight":active});
+        Ok(Route {
+            node,
+            model: id,
+            limits,
+            info: Some(info),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn load_from_prometheus() {
+        let raw = r#"# TYPE vllm:num_requests_waiting gauge
+vllm:num_requests_waiting{model_name="other model"} 2.0
+vllm:num_requests_running{engine="0"} 1.0
+vllm:num_requests_running{engine="1"} 2.0 99999
+"#;
+        assert_eq!(
+            metrics(raw),
+            Some(Load {
+                waiting: 2,
+                running: 3
+            })
+        );
+        assert_eq!(
+            metrics("sglang:num_queue_reqs 0\nsglang:num_running_reqs 10"),
+            Some(Load {
+                waiting: 0,
+                running: 10
+            })
+        );
+        assert!(metrics("vllm:num_requests_running 0").is_none());
+        assert!(metrics("sglang:num_queue_reqs NaN\nsglang:num_running_reqs 1").is_none());
+        assert!(metrics("vllm:num_requests_waiting -1\nvllm:num_requests_running 0").is_none());
+    }
+    #[test]
+    fn concurrent_reservations_and_release_without_metrics() {
+        let specs = serde_json::from_value(json!([
+            {"name":"A","url":"http://127.0.0.1:1/v1"},
+            {"name":"B","url":"http://127.0.0.1:2/v1"}
+        ]))
+        .unwrap();
+        let router = Router::configure(specs, None).unwrap();
+        {
+            let mut state = router.state.lock().unwrap();
+            state.samples = (0..2)
+                .map(|_| Sample {
+                    catalog: Ok(Catalog::from([("q".to_string(), Limits::default())])),
+                    load: None,
+                    elapsed_ms: 1,
+                    baseline: 0,
+                })
+                .collect();
+            state.updated = Some(Instant::now());
+        }
+        let first = router.route(AUTO, Limits::default()).unwrap();
+        let second = router.route("q", Limits::default()).unwrap();
+        assert_ne!(first.provider().endpoint(), second.provider().endpoint());
+        drop(second);
+        let third = router.route("q", Limits::default()).unwrap();
+        assert_ne!(first.provider().endpoint(), third.provider().endpoint());
+        drop((first, third));
+        assert!(
+            router
+                .nodes
+                .iter()
+                .all(|n| n.active.load(Ordering::Relaxed) == 0)
+        );
+        assert!(router.route("missing", Limits::default()).is_err());
+    }
+}
