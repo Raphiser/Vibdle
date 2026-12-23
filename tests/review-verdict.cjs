@@ -411,7 +411,7 @@ test('상담원에게 지정한 파손 사과 및 증빙 요청을 고객의 증
     assert.match(ui.reviewIssue(c,turn+line),/역할/);
   for(const line of ['사진이 필요해요?', '사진이 필요하군요. 보내 드릴게요.', '그럼 바로 보내겠습니다.'])
     assert.ok(!ui.reviewIssue(c,turn+line),line);
-  assert.match(ui.reviewIssue(c,'상담원: 배송에 문제가 생겨 죄송합니다. 사진을 보내 주세요.\n고객: 네.'),/파손/);
+  assert.match(ui.reviewDoubt(c,'상담원: 배송에 문제가 생겨 죄송합니다. 사진을 보내 주세요.\n고객: 네.'),/파손/);
 });
 
 test('한 줄에 설명을 붙인 실습 단계에서도 유일한 제작 단계만 확장한다',()=>{

@@ -3,20 +3,56 @@
 // The event log lives on conversation turns. Only material changes create a
 // version. A model may propose checks and line ranges, never a command or code.
 const TaskEngine = (() => {
-  // Infer a scene only from a complete, consistently structured section.
-  // Do not count a title, scattered emphasis or a heading without a body.
-  function sceneSections(text) {
-    const blocks = text.trim().split(/\r?\n[ \t]*\r?\n/);
-    if (blocks.length < 2) return;
-    const titles = new Set();
-    for (const block of blocks) {
-      // Front matter introduces the story and is not one of its scenes.
-      if (/^\*\*\s*(?:(?:주요\s*)?(?:등장\s*)?인물(?:\s*소개)?|(?:시간적|공간적)?\s*배경|제목|개요|주제|교훈|줄거리|기획\s*의도)\s*[:：]?\s*\*\*/.test(block.trim())) continue;
-      const heading = /^\*\*([^*\r\n]{1,80})\*\*[ \t]*\r?\n([^\r\n*]+)$/.exec(block.trim());
-      if (!heading || !heading[1].trim() || titles.has(heading[1].trim()) || !/[가-힣A-Za-z]/.test(heading[2])) return;
-      titles.add(heading[1].trim());
+  // Count scenes from their labels, or from consistently formatted headings.
+  // Notes for the reader are not scenes. Plain paragraphs return undefined,
+  // because their number does not establish how many scenes there are.
+  const ordinals = '첫 두 세 네 다섯 여섯 일곱 여덟 아홉 열'.split(' ');
+  const cardinals = '하나 둘 셋 넷 다섯 여섯 일곱 여덟 아홉 열'.split(' ');
+  const notScene = /^(?:(?:주요\s*)?(?:등장\s*)?인물(?:\s*소개)?|(?:시간적|공간적)?\s*배경|제목|개요|주제|교훈|줄거리|기획\s*의도|안내|참고|준비물|맺음말|마무리(?:\s*(?:말|인사))?|부록|활동|함께\s*.{0,12}|읽어\s*.{0,12}|읽기\s*.{0,12}|권장.{0,12}|대상.{0,12}|독후.{0,12}|질문.{0,8}|작가의?\s*말|팁|tip)\s*[:：]?$/i;
+  function countScenes(text) {
+    const lines = text.replace(/\r/g, '').split('\n');
+    const labels = new Set();
+    let sceneTable = false;
+    for (const line of lines) {
+      const plain = line.replace(/[*_#]/g, '').replace(/^\s*(?:[-•]\s+|\d+[.)]\s+)?[\[【(]?\s*/, '');
+      const m = /^(?:장면|scene)\s*(\d+)/i.exec(plain) || /^(\d+)\s*(?:번째\s*)?장면/.exec(plain);
+      const word = /^(첫|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*번째\s*장면(?!에서\s)/.exec(plain)?.[1];
+      const name = /^장면\s*(하나|둘|셋|넷|다섯|여섯|일곱|여덟|아홉|열)(?![가-힣])/.exec(plain)?.[1];
+      if (m) labels.add(+m[1]);
+      else if (word) labels.add(ordinals.indexOf(word) + 1);
+      else if (name) labels.add(cardinals.indexOf(name) + 1);
+      const cells = /^\s*\|(.+)\|\s*$/.exec(line)?.[1].split('|').map(s => s.trim());
+      if (!cells) sceneTable = false;
+      else if (/^(?:장면|순서|번호)$/.test(cells[0])) sceneTable = true;
+      else if (sceneTable && /^\d+$/.test(cells[0])) labels.add(+cells[0]);
     }
-    return titles.size || undefined;
+    if (labels.size) return { count: labels.size, labelled: true };
+    const groups = [
+      line => /^\s*#{2,6}\s+(.+)$/.exec(line)?.[1],
+      line => /^\s*\*\*([^*]{1,80})\*\*\s*$/.exec(line)?.[1],
+      line => /^\s*\*\*([^*]{1,80})\*\*\s*[:：]\s*\S/.exec(line)?.[1],
+      line => /^\s*[\[【]([^\]】]{1,80})[\]】]\s*$/.exec(line)?.[1],
+      line => /^\s*\d+[.)]\s+(\S.*)$/.exec(line)?.[1],
+    ];
+    const first = lines.findIndex(line => line.trim());
+    for (const [i, heading] of groups.entries()) {
+      const found = new Set();
+      for (const [n, line] of lines.entries()) {
+        // A list below "준비물" belongs to that note.
+        if (i === 4 && found.size && notScene.test(line.replace(/[*_#]/g, '').trim())) break;
+        const title = heading(line)?.replace(/[*_]/g, '').trim();
+        if (!title || notScene.test(title.replace(/\s*[-–—:：].*$/, ''))) continue;
+        // A title that stands alone above the story has no body of its own.
+        const body = lines.slice(n + 1).find(s => s.trim());
+        const inline = i === 2;
+        if (i < 4 && !inline && (!body || heading(body))) continue;
+        if (n === first && i < 4 && !inline && groups.slice(i).some(g => body && g(body))) continue;
+        found.add(title);
+      }
+      // A numbered list further down can belong to one of the scenes.
+      if (i === 4 && !lines.slice(first, first + 3).some(heading)) continue;
+      if (found.size > 1) return { count: found.size, labelled: false };
+    }
   }
   const clean = (s, limit = 180) =>
     typeof s === 'string' && !!s.trim() && s.length <= limit && !/[\x00-\x1f@$\x60{}]|VIBDLE_|:\/\//.test(s);
@@ -228,6 +264,8 @@ const TaskEngine = (() => {
           if (n > 0 && n <= 65536) notes.push(['tableNote', n, side, type, /공백\s*제외/.test(before)]);
           return '';
         }
+        // "마지막에 한 줄로 요약" limits the closing summary, not the document.
+        if (/(?:마지막|맨\s*(?:끝|뒤|앞)|끝|처음|첫머리|서두)에(?:는|만)?\s*(?:딱\s*)?$/.test(before)) return '';
         if (
           /(?:하나당|(?:항목|제목|문구|후보|줄)마다|각각|줄당|각\s*(?:항목|행|조항|문단|제목|문구|후보|줄))/.test(
             before
@@ -432,10 +470,18 @@ const TaskEngine = (() => {
           return '진행표의 시작 시각, 소요 시간, 다음 활동의 시작과 전체 종료 시각을 확인하세요.';
         // A longer final slot can mask a shortened fixed activity even
         // when every row is contiguous and the total is correct.
-        for (const [,name,each,,times] of goal.matchAll(/(?:^|[.,\s])([가-힣]{1,20})\s+(\d{1,3})\s*분(?:(씩)?\s*(\d{1,2}|한|두|세|네|다섯|여섯)\s*(?:회|번|차례))?(?!씩)/g)) {
+        const each = '(?:각\\s*)?(\\d{1,3})\\s*분(?:씩|짜리)?', often = '(\\d{1,2}|한|두|세|네|다섯|여섯)\\s*(?:회|번|차례|개)';
+        const fixed = [
+          [new RegExp('(?:^|[.,\\s])([가-힣]{1,20}?)[은는]?\\s+' + each + '(?:\\s*[×xX*]?\\s*' + often + ')?', 'g'), 1, 2, 3],
+          [new RegExp('(?:^|[.,\\s])([가-힣]{1,20}?)[은는]?\\s+' + often + '\\s*[(（]?\\s*' + each, 'g'), 1, 3, 2],
+          [new RegExp('(?:^|[.,\\s])' + each + '\\s+([가-힣]{1,20}?)[은는]?\\s+' + often, 'g'), 2, 1, 3],
+        ].flatMap(([form, name, minutes, times]) => [...goal.matchAll(form)]
+          .map(m => ({ name: m[name], each: +m[minutes], times: m[times], lone: !m[times] && /씩|각/.test(m[0]) })));
+        for (const { name, each: length, times, lone } of fixed.sort((a, b) => !!b.times - !!a.times)) {
+          if (lone || (!times && fixed.some(f => f.name === name && f.times))) continue;
           const named = starts.filter(r => r.clause.split('|').includes(name));
           // One row can group repeated sessions of the same activity.
-          const minutes = each * (times ? +times || ['한','두','세','네','다섯','여섯'].indexOf(times) + 1 : 1);
+          const minutes = length * (times ? +times || ['한','두','세','네','다섯','여섯'].indexOf(times) + 1 : 1);
           if (named.length === 1 && elapsed(named[0]) !== minutes)
             return name + '에 배정한 ' + minutes + '분과 남은 시간을 확인하세요.';
         }
@@ -1175,6 +1221,8 @@ const TaskEngine = (() => {
         result.push(['excludeSymbol', token]);
       else if (
         !/(?:의미|뜻|방법|번역|언급|설명해)/.test(tail) &&
+        // "쉼표로 구분된 데이터" describes the input, not the output.
+        !/^(?:로|으로)\s*(?:구분|나뉜|나뉘|분리|연결|이어)(?:된|되어|돼|져|진)?\s*(?:된|있는|데이터|자료|목록|값)/.test(tail) &&
         /^(?:로|으로|를|을|\s)/.test(tail) &&
         /구분|표시|써|작성|가려|출력|보여|연결|바꿔|바꾸|변경|나눠|분리|사용|표지/.test(tail)
       )
@@ -1193,13 +1241,17 @@ const TaskEngine = (() => {
     // of items, never a line constraint without an explicit one-per-line rule.
     const items = [];
     if (rules.some(([op]) => ['items', 'perItem', 'itemSymbol'].includes(op))) {
-      let paragraph = false;
+      let paragraph = false, list;
       for (const line of text.split(/\r?\n/)) {
         if (!line.trim()) {
           paragraph = true;
           continue;
         }
-        if (/^\s*(?:\d+[.)]|[-•*])\s+\S/.test(line)) items.push(line);
+        // Bullets below a numbered item, or indented further, belong to it.
+        const mark = /^(\s*)(\d+[.)]|[-•*])\s+\S/.exec(line);
+        if (mark && !list) list = { indent: mark[1].length, numbered: /\d/.test(mark[2]) };
+        if (mark && mark[1].length <= list.indent + 1 && (!list.numbered || /\d/.test(mark[2]))) items.push(line);
+        else if (mark) items[items.length - 1] += '\n' + line;
         else if (items.length && (!paragraph || /^\s+/.test(line))) items[items.length - 1] += '\n' + line;
         else continue;
         paragraph = false;
@@ -1339,8 +1391,15 @@ const TaskEngine = (() => {
   function omitLanguageLabels(goal, edits = []) {
     if (!/번역/.test(goal)) return false;
     const request = goal.replace(/^[‘“'"][^’”'"\n]{1,300}[’”'"][을를]/, '');
-    const last = [request,...edits].reverse().find(s=>/언어\s*(?:이름|명)/.test(s));
-    return !!last && /언어\s*(?:이름|명)\s*[은을도]?\s*(?:없이|빼고|빼\s*(?:줘|주세요)|제외하고|생략(?:해|하고|하세요)|적을\s*필요[는가]?\s*없|(?:(?:(?:번역문|번역|문장|줄|맨)?\s*(?:앞|뒤|옆)에[는도]?|따로|별도로|절대로?|굳이|전혀|일절|함께|같이)\s*){0,3}(?:붙이|쓰|표시하|표기하|기재하|적|넣|달)지\s*(?:마|말))/.test(last);
+    const label = /언어\s*(?:이름|명|표시|표기)|(?:어느|무슨|어떤)\s*언어인지/;
+    const last = [request,...edits].reverse().find(s=>label.test(s));
+    if (!last) return false;
+    // Read only the predicate of this phrase. "언어명은 쓰고 번호는 쓰지 마"
+    // keeps the labels, and "빼지 마" is a request not to remove them.
+    const at = label.exec(last);
+    const tail = last.slice(at.index + at[0].length).split(/[.!?。\n,，]|(?<!빼|제외하|생략하|말)고\s/,1)[0];
+    if (/(?:빼|제외하|생략하|지우|삭제하|빠뜨리|빼먹|누락하)지\s*(?:마|말|않)/.test(tail)) return false;
+    return /없이|없어도|빼|제외|생략|지워|삭제|(?:^|\s)안\s*\S+도|(?:필요|표기|표시)[는가]?\s*없|(?:지\s*(?:마|말|않))/.test(tail);
   }
 
   function compatible(t, label) {
@@ -1776,7 +1835,7 @@ const TaskEngine = (() => {
     problems,
     arithmetic,
     prepare,
-    sceneSections,
+    countScenes,
     planningPrompt,
     decode,
     apply,
