@@ -10,74 +10,100 @@ pub(crate) struct Task {
     pub continued: bool,
 }
 
-// Find a story noun without mistaking words such as "자동화" or "운동화"
-// for one. Returns the byte offset just after each match.
-fn story_nouns(text: &str) -> Vec<usize> {
-    static STORY: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(
-            r"그림책|(?:^|[^가-힣]|전래|창작|명작|그림|생활|과학|환경|성장|단편|장편)동화책?",
-        )
+// The story itself must be the thing to write. Decide from the sentence
+// structure: a story noun is the object of the writing request. Listing every
+// other document ("a notice about returning story books") can never be complete.
+pub(super) fn wants_story(goal: &str) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    // Words such as "자동화", "운동화" and the linguistic term "음운 동화" do not match.
+    static STORY: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"그림책|(?:^|[^가-힣]|전래|창작|명작|그림|생활|과학|환경|성장|단편|장편|구연|잠자리)동화책?",
+            r"|(?:^|[^가-힣])(?:우화|옛날?\s?이야기|들려\s?줄\s이야기)"
+        ))
         .unwrap()
     });
-    STORY
-        .find_iter(text)
-        .map(|m| m.end())
-        .filter(|&end| {
-            !["되", "된", "돼", "시키", "작용"]
-                .iter()
-                .any(|s| text[end..].starts_with(s))
-        })
-        .collect()
-}
-
-// The story itself must be the thing to write. A title, notice or other
-// copy about a story book is a different kind of document.
-pub(super) fn wants_story(goal: &str) -> bool {
-    const OTHER: [&str; 30] = [
-        "제목",
-        "후보",
-        "안내",
-        "공지",
-        "문구",
-        "홍보",
-        "소개",
-        "광고",
-        "포스터",
-        "목록",
-        "서평",
-        "감상",
-        "독후",
-        "퀴즈",
-        "문제",
-        "분석",
-        "검토",
-        "요약",
-        "비평",
-        "평가",
-        "대회",
-        "행사",
-        "서점",
-        "표지",
-        "캡션",
-        "계획",
-        "번역",
-        "추천",
-        "설명",
-        "줄거리",
-    ];
-    const WRITE: [&str; 11] = [
-        "써", "쓰", "지어", "만들", "작성", "구상", "창작", "들려", "완성", "부탁", "각색",
-    ];
-    story_nouns(goal).into_iter().any(|end| {
-        let clause = goal[end..]
+    static LINGUISTIC: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:음운|음절|자음|모음|구개음|문화|민족)\s?$").unwrap());
+    // An amount, "the text of", and a particle may follow the noun directly.
+    static HEAD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"^(?:의?\s?(?:본문|글|원고|이야기))?",
+            r"(?:\s?(?:하나|(?:한|두|세|네|다섯|[0-9]+)\s?(?:편|권|개|쪽|장면|장|문단|줄))(?:짜리|정도)?)?",
+            r"(만|도)?(을|를|으?로|가|이)?(?:[\s,~]+|$)"
+        ))
+        .unwrap()
+    });
+    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            // "써 줘" is a request while "써 봤는데", "써 줘서" and "써 주는" are not.
+            r"(?:^|\s)(?:(?:써|적어|지어|만들어|들려|꾸며|짜|(?:작성|구상|창작|완성|각색)(?:해|\s?부탁해?)?)",
+            r"(?:\s?(?:줘요?|줄래요?|주세요|주십시오|주시겠어요|주실래요|주라|봐요?|보자|보세요|달라|다오|드려|라|요)(?:[\s,~]|$)|(?:[,~]|\s*$))",
+            r"|(?:쓰세요|쓰시오|쓰십시오|쓰자|만들자|만드세요|지으세요|하세요|해\s?줘|부탁\S*|필요\S*)(?:[\s,~]|$))",
+        ))
+        .unwrap()
+    });
+    // Something else is done to an existing story.
+    static USED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"읽(?:고|은|는|다)|빌[려리]|반납|추천|번역|요약|분석|검토|비평|평가|홍보|광고",
+            r"|(?:소개|설명)[하해]|[라다냐자]고\s"
+        ))
+        .unwrap()
+    });
+    static DOCUMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:글|문|문구|편지|메시지|문자|질문|목록|표|보고서|소감|후기|서평|계획서?|제목|이름",
+            r"|포스터|퀴즈|문제|규칙|줄거리|점)$"
+        ))
+        .unwrap()
+    });
+    let object = |word: &str| word.ends_with(['을', '를']);
+    let connective = |word: &str| word.ends_with(['아', '어', '여', '해', '워', '려', '고', '며']);
+    let adverb = |word: &str| {
+        [
+            "게", "로", "히", "이", "없이", "함께", "과", "와", "랑", "좀", "꼭", "다시", "더",
+        ]
+        .iter()
+        .any(|end| word.ends_with(end))
+    };
+    STORY.find_iter(goal).any(|noun| {
+        if goal[noun.end()..].starts_with("책")
+            || LINGUISTIC.is_match(&goal[..noun.end() - "동화".len()])
+        {
+            return false;
+        }
+        let clause = goal[noun.end()..]
             .split(['.', '!', '?', '\n'])
             .next()
             .unwrap_or_default();
-        !OTHER.iter().any(|word| clause.contains(word))
-            && (clause
-                .trim_matches(|c: char| !c.is_alphanumeric())
-                .is_empty()
-                || WRITE.iter().any(|word| clause.contains(word)))
+        let Some(head) = HEAD.captures(clause) else {
+            return false;
+        };
+        let rest = &clause[head[0].len()..];
+        if rest.trim().is_empty() {
+            // A bare "잠들기 전에 읽을 짧은 동화" is a request too.
+            return true;
+        }
+        let Some(request) = REQUEST.find(rest) else {
+            return false;
+        };
+        let between = &rest[..request.start()];
+        let words = between
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>();
+        // Another object of the same verb is the real deliverable, as in
+        // "동화책을 읽고 감상을 써 줘". In "교훈을 담아" the object has its own verb.
+        let replaced = words
+            .iter()
+            .enumerate()
+            .any(|(i, word)| object(word) && !words[i + 1..].iter().any(|next| connective(next)));
+        !USED.is_match(between)
+            && !replaced
+            && !words.last().is_some_and(|word| DOCUMENT.is_match(word))
+            && (head.get(2).is_some() || words.iter().all(|word| adverb(word)))
     })
 }
 
@@ -127,10 +153,7 @@ impl Task {
             }
             return String::new();
         }
-        if wants_story(&self.goal)
-            && !["번역", "제목만", "분석", "검토", "요약", "비평", "평가"]
-                .iter()
-                .any(|word| goal.contains(word))
+        if wants_story(&self.goal) && !["번역", "제목만"].iter().any(|word| goal.contains(word))
         {
             return "요청한 언어로 이야기 본문을 바로 쓰세요. 인물의 이름·종류와 역할을 구분하고 반복되는 시간이나 행동은 장면 안에 드러내세요. 요청하지 않은 편집 메모와 조건 설명은 생략하세요.".to_owned();
         }
@@ -515,6 +538,60 @@ mod tests {
                 "",
                 "{edit}"
             );
+        }
+    }
+    #[test]
+    fn only_a_story_as_the_deliverable_gets_the_story_hint() {
+        for goal in [
+            "동화를 설명 없이 써 줘",
+            "그림책을 써 줘, 문제를 해결하는 내용으로",
+            "토끼와 거북이가 나오는 구연동화를 써 줘",
+            "세계 동화 한 편 써 줘",
+            "옛날이야기 하나 지어 줘",
+            "아이에게 들려줄 이야기를 써 줘",
+            "우화 한 편 써 줘",
+            "5살 아이가 좋아할 동화 써줘",
+            "공룡 그림책 글을 써 줘",
+            "친구를 소개하는 장면이 있는 동화를 써 줘",
+            "동화를 써 줘. 제목도 붙여 줘.",
+            "동화를 제목과 함께 써 줘",
+            "동화를 교훈을 담아 써 줘",
+            "동화 한 편 부탁해",
+            "잠자리 동화를 하나 짜 줘",
+            "동화 하나만!",
+            "생일 파티 행사를 배경으로 한 동화를 써 줘",
+            "동화를 써 줘, 독후 활동은 넣지 마",
+            "창작동화를 써 줘 대회에 낼 거야",
+            "이 메모를 동화로 만들어 줘",
+            "그림책을 다섯 장면으로 작성해 주세요",
+        ] {
+            assert!(wants_story(goal), "{goal}");
+        }
+        for goal in [
+            "동화책 반납 알림 문자를 써 줘",
+            "그림책 작가 인터뷰 질문을 써 줘",
+            "동화책 읽어 주는 방법을 써 줘",
+            "동화 작가에게 보낼 편지를 써 줘",
+            "그림책 도서관 이용 규칙을 써 줘",
+            "음운 동화 현상을 설명하는 글을 써 줘",
+            "음운 동화의 예를 세 개 써 줘",
+            "문화 동화에 대한 보고서를 써 줘",
+            "그림책 독서 모임 규칙을 만들어 줘",
+            "동화책을 함께 읽고 나눌 질문을 만들어 줘",
+            "동화 구연 수업 지도안을 작성해 줘",
+            "동화책을 빌려줘서 고맙다는 메시지를 써 줘",
+            "동화책을 소개하는 글 써 줘",
+            "동화를 쓰는 방법을 알려 줘",
+            "동화를 쓰지 마",
+            "동화를 요약해 줘",
+            "동화를 써 줘서 고맙다는 편지를 써 줘",
+            "동화를 써 봤는데 검토해 줘",
+            "동화를 만들 계획을 써 줘",
+            "동화 제목 써 줘",
+            "국어 동화책 목록을 만들어 줘",
+            "우화의 특징을 표로 작성해 줘",
+        ] {
+            assert!(!wants_story(goal), "{goal}");
         }
     }
     #[test]
