@@ -31,6 +31,9 @@ pub struct Provider {
 }
 
 const HEARTBEAT: Duration = Duration::from_secs(2);
+// Windows retries a refused port for about two seconds before reporting it.
+// A shorter wait would call a stopped server a timeout.
+const QUICK_WAIT: Duration = Duration::from_secs(if cfg!(windows) { 5 } else { 2 });
 
 fn client() -> ClientBuilder {
     Client::builder()
@@ -280,7 +283,7 @@ impl Provider {
 
     pub fn quick_catalog(&self) -> Result<tokens::Catalog> {
         let mut req = self.request(None)?;
-        *req.timeout_mut() = Some(Duration::from_secs(2));
+        *req.timeout_mut() = Some(QUICK_WAIT);
         let response = transport::execute(&self.client, req, &|| Ok(()), &mut || Ok(()))?
             .map_err(|e| transport_error(&e))?;
         if !response.status().is_success() {
