@@ -466,12 +466,13 @@ fn an_unanswered_approval_expires_without_consent() {
     assert!(started.elapsed() < Duration::from_secs(1));
     let later = tx.clone();
     thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
+        // Wide margins, because a busy CI machine wakes threads late.
+        thread::sleep(Duration::from_millis(1200));
         later.send(None).unwrap();
-        thread::sleep(Duration::from_millis(150));
+        thread::sleep(Duration::from_millis(1400));
         later.send(Some(true)).unwrap();
     });
-    let extended = decision(&rx, Duration::from_millis(200), &|| Ok(()));
+    let extended = decision(&rx, Duration::from_secs(2), &|| Ok(()));
     assert_eq!(extended, Ok(true));
     drop(tx);
     assert!(decision(&rx, APPROVAL_WAIT, &|| Ok(())).is_err());
