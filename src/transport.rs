@@ -1,6 +1,9 @@
 //! Interruptible HTTP. A stopped request drops its connection, so the model
 //! server can end the generation and free its slot right away.
-use super::{Result, check_transport, internal};
+use crate::{
+    Result,
+    provider::{check_transport, internal},
+};
 use reqwest::{
     Client, Request, StatusCode, Url,
     dns::{Addrs, Name, Resolve, Resolving},
@@ -42,7 +45,9 @@ fn wait<F: Future>(
     })
 }
 
-pub(super) struct Response<'a> {
+pub(crate) type Check<'a> = dyn Fn() -> Result<()> + Sync + 'a;
+
+pub(crate) struct Response<'a> {
     inner: reqwest::Response,
     chunk: Vec<u8>,
     read: usize,
@@ -50,7 +55,7 @@ pub(super) struct Response<'a> {
 }
 
 // The outer error is a cancellation, the inner one a transport failure.
-pub(super) fn execute<'a>(
+pub(crate) fn execute<'a>(
     client: &Client,
     request: Request,
     current: &'a dyn Fn() -> Result<()>,
@@ -110,13 +115,13 @@ impl Read for Response<'_> {
     }
 }
 
-pub(super) type Lookup = dyn Fn(&str) -> io::Result<Vec<SocketAddr>> + Send + Sync;
+pub(crate) type Lookup = dyn Fn(&str) -> io::Result<Vec<SocketAddr>> + Send + Sync;
 
-pub(super) fn system_lookup(name: &str) -> io::Result<Vec<SocketAddr>> {
+pub(crate) fn system_lookup(name: &str) -> io::Result<Vec<SocketAddr>> {
     Ok((name, 0).to_socket_addrs()?.collect())
 }
 
-pub(super) fn check_addresses(url: &Url, addresses: &[SocketAddr], key: bool) -> Result<()> {
+pub(crate) fn check_addresses(url: &Url, addresses: &[SocketAddr], key: bool) -> Result<()> {
     if addresses.is_empty() || !addresses.iter().all(|addr| internal(addr.ip())) {
         return Err("로컬 모드에서는 루프백과 사설 IP만 허용됩니다.".into());
     }
@@ -125,14 +130,14 @@ pub(super) fn check_addresses(url: &Url, addresses: &[SocketAddr], key: bool) ->
 
 // Look the name up for every new connection, so a server that moved is found
 // again. Only addresses that pass the same checks ever reach the connector.
-pub(super) struct Intranet {
+pub(crate) struct Intranet {
     pub url: Url,
     pub authenticated: bool,
     pub lookup: Arc<Lookup>,
 }
 
 #[derive(Debug)]
-pub(super) struct Refused(pub String);
+pub(crate) struct Refused(pub String);
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.0)

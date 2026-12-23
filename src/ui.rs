@@ -27,6 +27,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const HTML: &str = include_str!("../ui/index.html");
@@ -393,6 +394,43 @@ fn validate_model(model: &str) -> Result<()> {
     Ok(())
 }
 
+const APPROVAL_WAIT: Duration = Duration::from_secs(120);
+
+// Silence is never consent: an expired, closed or cancelled request runs nothing.
+fn decision(
+    answer: &std::sync::mpsc::Receiver<bool>,
+    wait: Duration,
+    current: &dyn Fn() -> crate::Result<()>,
+) -> crate::Result<bool> {
+    use std::sync::mpsc::RecvTimeoutError::Timeout;
+    let deadline = Instant::now() + wait;
+    while Instant::now() < deadline {
+        current()?;
+        match answer.recv_timeout(Duration::from_millis(250).min(wait)) {
+            Ok(value) => return Ok(value),
+            Err(Timeout) => continue,
+            Err(_) => break,
+        }
+    }
+    Err("승인 시간 초과 또는 중단 · 도구를 실행하지 않았습니다.".into())
+}
+
+#[test]
+fn an_unanswered_approval_expires_without_consent() {
+    use std::sync::mpsc::channel;
+    assert_eq!(APPROVAL_WAIT, Duration::from_secs(120));
+    let short = Duration::from_millis(40);
+    let (tx, rx) = channel();
+    let error = decision(&rx, short, &|| Ok(())).unwrap_err();
+    assert!(error.contains("실행하지 않았습니다"));
+    let stopped = decision(&rx, APPROVAL_WAIT, &|| Err("중단".into()));
+    assert_eq!(stopped.unwrap_err(), "중단");
+    tx.send(false).unwrap();
+    assert_eq!(decision(&rx, short, &|| Ok(())), Ok(false));
+    drop(tx);
+    assert!(decision(&rx, APPROVAL_WAIT, &|| Ok(())).is_err());
+}
+
 fn valid_prompt(value: &str) -> bool {
     value.len() <= MAX_PROMPT_BYTES && !value.trim().is_empty()
 }
@@ -655,7 +693,9 @@ impl Server {
             }
             (Method::Get, "/api/extensions") => {
                 let _slot = self.upstream_slot()?;
-                Registry::load(&self.name).map_err(upstream_error)?.info()
+                Registry::load(&self.name, &|| Ok(()))
+                    .map_err(upstream_error)?
+                    .info()
             }
             (method, "/api/servers") => {
                 let _slot = self.upstream_slot()?;
@@ -1070,17 +1110,8 @@ impl Server {
                         let (tx, rx) = std::sync::mpsc::channel();
                         frame["approvalId"] = json!(id);
                         self.approvals.lock().unwrap().insert(id.clone(), tx);
-                        let answer = emit(frame).and_then(|_| {
-                            for _ in 0..480 {
-                                current()?;
-                                match rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                                    Ok(value) => return Ok(value),
-                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                                    Err(_) => break,
-                                }
-                            }
-                            Err("승인 시간 초과 또는 중단 · 도구를 실행하지 않았습니다.".to_owned())
-                        });
+                        let answer =
+                            emit(frame).and_then(|_| decision(&rx, APPROVAL_WAIT, &current));
                         self.approvals.lock().unwrap().remove(&id);
                         return if answer? {
                             Ok(())

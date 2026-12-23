@@ -69,6 +69,11 @@ fn acquire(
     check()?;
     let deadline = Instant::now() + timeout;
     let dir = std::env::temp_dir();
+    // Linux accounts share /tmp and cannot open each other's lock files.
+    #[cfg(target_os = "linux")]
+    let owner = format!("{}-", unsafe { libc::geteuid() });
+    #[cfg(not(target_os = "linux"))]
+    let owner = "";
     let mut files = (0..MAX_RUNNING)
         .map(|i| {
             OpenOptions::new()
@@ -76,7 +81,7 @@ fn acquire(
                 .write(true)
                 .create(true)
                 .truncate(false)
-                .open(dir.join(format!("vibdle-worker-{i}.lock")))
+                .open(dir.join(format!("vibdle-worker-{owner}{i}.lock")))
         })
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(|_| "에이전트 잠금 파일 열기 실패")?;

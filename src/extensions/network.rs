@@ -1,7 +1,9 @@
-use crate::Result;
+use crate::{
+    Result,
+    transport::{self, Check, Response},
+};
 use reqwest::{
-    Method, Url,
-    blocking::{Client, RequestBuilder, Response},
+    Client, Method, RequestBuilder, Url,
     header::{HeaderMap, HeaderValue},
     redirect::Policy,
 };
@@ -114,7 +116,7 @@ impl Connection {
     pub fn request(&self, method: Method) -> RequestBuilder {
         self.client.request(method, self.url.clone())
     }
-    pub fn rest(&self, method: &str, args: &Value) -> Result<Value> {
+    pub fn rest(&self, method: &str, args: &Value, check: &Check<'_>) -> Result<Value> {
         let method = Method::from_bytes(method.as_bytes()).map_err(|_| "HTTP 메서드 오류")?;
         let req = self.request(method.clone());
         let req = if method == Method::GET {
@@ -122,7 +124,7 @@ impl Connection {
         } else {
             req.json(args)
         };
-        let response = send(req)?;
+        let response = self.send(req, check)?;
         let status = response.status().as_u16();
         let raw = body(response, 32768)?;
         if raw.trim().is_empty() {
@@ -130,17 +132,20 @@ impl Connection {
         }
         Ok(serde_json::from_str(&raw).unwrap_or(Value::String(raw)))
     }
-}
-pub fn send(req: RequestBuilder) -> Result<Response> {
-    let response = req
-        .send()
-        .map_err(|_| "HTTP 연결 실패 또는 시간 초과 · 자동 재시도 안 함")?;
-    if !response.status().is_success() {
-        return Err(format!("HTTP 응답 오류 ({})", response.status().as_u16()));
+    pub fn send<'a>(&self, req: RequestBuilder, check: &'a Check<'_>) -> Result<Response<'a>> {
+        let response = self.probe(req, check)?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP 응답 오류 ({})", response.status().as_u16()));
+        }
+        Ok(response)
     }
-    Ok(response)
+    pub fn probe<'a>(&self, req: RequestBuilder, check: &'a Check<'_>) -> Result<Response<'a>> {
+        let req = req.build().map_err(|_| "HTTP 요청 생성 실패")?;
+        transport::execute(&self.client, req, check, &mut || check())?
+            .map_err(|_| "HTTP 연결 실패 또는 시간 초과 · 자동 재시도 안 함".into())
+    }
 }
-pub fn body(response: Response, limit: u64) -> Result<String> {
+pub fn body(response: Response<'_>, limit: u64) -> Result<String> {
     let mut raw = String::new();
     response
         .take(limit + 1)
@@ -153,4 +158,118 @@ pub fn body(response: Response, limit: u64) -> Result<String> {
         ));
     }
     Ok(raw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{
+        io::Write,
+        net::TcpListener,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+        thread,
+    };
+
+    fn endpoint(url: &str) -> Endpoint {
+        Endpoint {
+            url: url.into(),
+            key_env: String::new(),
+            api_key: false,
+        }
+    }
+
+    #[test]
+    fn each_edition_reaches_only_its_own_side_of_the_network() {
+        for (url, local, api) in [
+            ("http://127.0.0.1:9/x", true, true),
+            ("https://127.0.0.1:9/x", true, true),
+            ("http://10.0.0.1/x", true, false),
+            ("https://192.168.0.1/x", true, false),
+            ("https://[fc00::1]/x", true, false),
+            ("https://8.8.8.8/x", false, true),
+            ("http://8.8.8.8/x", false, false),
+            ("https://169.254.169.254/x", false, false),
+            ("https://[fe80::1]/x", false, false),
+            ("https://0.0.0.0/x", false, false),
+            ("https://[::ffff:10.0.0.1]/x", true, false),
+            ("https://user:pw@127.0.0.1/x", false, false),
+            ("https://127.0.0.1/x?key=1", false, false),
+            ("file:///etc/hosts", false, false),
+        ] {
+            assert_eq!(endpoint(url).connect("local").is_ok(), local, "local {url}");
+            assert_eq!(
+                endpoint(url).connect("openrouter").is_ok(),
+                api,
+                "api {url}"
+            );
+        }
+        let mut other = endpoint("http://127.0.0.1:9/x");
+        other.key_env = "OPENAI_API_KEY".into();
+        assert!(other.connect("local").is_err());
+    }
+
+    #[test]
+    fn tools_never_redirect_retry_or_read_without_a_limit() {
+        for (reply, expected) in [
+            (
+                "HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n".to_owned(),
+                "(302)",
+            ),
+            (
+                "HTTP/1.1 503 Busy\r\nContent-Length: 0\r\n\r\n".into(),
+                "(503)",
+            ),
+            (String::new(), "자동 재시도 안 함"),
+            (
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 32769\r\n\r\n{}",
+                    "x".repeat(32769)
+                ),
+                "32 KiB",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/x", listener.local_addr().unwrap());
+            let count = Arc::new(AtomicUsize::new(0));
+            let seen = count.clone();
+            thread::spawn(move || {
+                while let Ok((mut stream, _)) = listener.accept() {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    let _ = stream.read(&mut [0; 4096]);
+                    let _ = stream.write_all(reply.as_bytes());
+                }
+            });
+            let connection = endpoint(&url).connect("local").unwrap();
+            let error = connection
+                .rest("POST", &json!({"a":1}), &|| Ok(()))
+                .unwrap_err();
+            assert!(error.contains(expected), "{error}");
+            thread::sleep(Duration::from_millis(100));
+            assert_eq!(count.load(Ordering::SeqCst), 1, "{expected}");
+        }
+    }
+
+    #[test]
+    fn a_stopped_tool_request_does_not_wait_for_the_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x", listener.local_addr().unwrap());
+        let connection = endpoint(&url).connect("local").unwrap();
+        let started = std::time::Instant::now();
+        let check = || {
+            if started.elapsed() > Duration::from_millis(200) {
+                Err("중단".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        assert_eq!(
+            connection.rest("GET", &json!({}), &check).unwrap_err(),
+            "중단"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
 }

@@ -15,6 +15,7 @@ mod optimization;
 mod provider;
 mod routing;
 mod tokens;
+mod transport;
 mod ui;
 mod work;
 
@@ -157,7 +158,10 @@ fn run() -> Result<()> {
         return mcp::serve();
     }
     if command == "extensions" {
-        println!("{}", extensions::Registry::load(&profile)?.info());
+        println!(
+            "{}",
+            extensions::Registry::load(&profile, &|| Ok(()))?.info()
+        );
         return Ok(());
     }
     if command == "ui" {

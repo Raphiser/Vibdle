@@ -1,8 +1,10 @@
 mod adaptation;
 #[cfg(feature = "cloud")]
 mod cloud;
-mod transport;
-use crate::{completion, tokens};
+use crate::{
+    completion, tokens,
+    transport::{self, Response},
+};
 pub(crate) use adaptation::{Auxiliary, ProposalSettings};
 #[cfg(feature = "cloud")]
 pub use cloud::Cloud;
@@ -14,7 +16,6 @@ use std::{
     sync::{Arc, Mutex, Once},
     time::{Duration, Instant},
 };
-use transport::Response;
 
 type Result<T> = std::result::Result<T, String>;
 

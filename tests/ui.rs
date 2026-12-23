@@ -3320,3 +3320,47 @@ fn stopping_drops_the_upstream_connection_before_and_during_the_answer() {
     drop(ui);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn slow_extension_servers_start_together_and_decomposed_folders_load() {
+    let (_, dir, _) = tool_test();
+    let local = dir.join("local");
+    let folder = "\u{1112}\u{116c}\u{110b}\u{1174}";
+    std::fs::create_dir_all(local.join("skills").join(folder)).unwrap();
+    std::fs::write(
+        local.join("skills").join(folder).join("SKILL.md"),
+        "---\nname: 회의\ndescription: 회의록\n---\n본문",
+    )
+    .unwrap();
+    let hello = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#;
+    let list = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run","inputSchema":{"type":"object"}}]}}"#;
+    let server = json!({"command":"/bin/sh","allowedTools":["run"],
+        "args":["-c", format!("sleep 1; read a; echo '{hello}'; read a; read a; echo '{list}'; read a")]});
+    std::fs::write(
+        local.join("mcp.json"),
+        json!({"mcpServers":{"a":server,"b":server,"c":server,"d":server}}).to_string(),
+    )
+    .unwrap();
+    let mut command = cli();
+    command.env("VIBDLE_CONFIG_DIR", &dir);
+    let ui = Ui::start(command, "local");
+    let started = Instant::now();
+    let info = ui.get("/api/extensions").json();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(info["warnings"], json!([]));
+    assert_eq!(info["tools"].as_array().unwrap().len(), 5);
+    assert!(
+        info["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "회의")
+    );
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}

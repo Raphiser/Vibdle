@@ -507,7 +507,7 @@ impl Engine<'_> {
             json!({"request":prompt,"task":job.task,"scope":job.scope,"criteria":job.criteria});
         if let Some(id) = &job.tool {
             self.check()?;
-            let evidence = reg.call(id, &job.arguments)?;
+            let evidence = reg.call(id, &job.arguments, self.current)?;
             input["mcp"] = json!({"tool":id,"arguments":job.arguments,"result":evidence});
         }
         self.check()?;
@@ -533,7 +533,7 @@ impl Engine<'_> {
         let mut present = |frame| emit(self.language.public_frame(frame));
         let emit = &mut present;
         emit(json!({"stage":"요청 분석 및 작업 계획 중"}))?;
-        let reg = Registry::load(self.profile)?;
+        let reg = Registry::load(self.profile, self.current)?;
         self.check()?;
         if !reg.warnings().is_empty() {
             emit(json!({"warnings":reg.warnings()}))?;
