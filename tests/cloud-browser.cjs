@@ -73,6 +73,7 @@ async function check(browser, restored = false) {
         ready: connectionState(),
         configured: status?.keyConfigured,
       }));
+    let checks = 0, refuse = false;
     await page.route('**/*', async (route) => {
       const req = route.request();
       if (!req.url().startsWith(url)) {
@@ -82,6 +83,13 @@ async function check(browser, restored = false) {
       const target = req.url().slice(url.length);
       if (target === 'api/key' || target === 'api/selection') changes.push(target);
       if (target !== 'api/key' && (req.postData() || '').includes('dummy-cloud-')) errors.push(target);
+      if (target === 'api/key/check') {
+        // The real endpoint contacts the provider, so it never leaves this page.
+        checks++;
+        return refuse
+          ? route.fulfill({ status: 502, json: { error: 'HTTP 401 · API 키와 접근 권한을 확인하세요.', errorKind: 'auth' } })
+          : route.fulfill({ json: { valid: true, limitReached: false, keyRevision: req.postDataJSON().keyRevision } });
+      }
       if (target === 'api/models') {
         const { provider, revision } = await getStatus();
         catalogues.push(provider);
@@ -111,7 +119,7 @@ async function check(browser, restored = false) {
         await q('#connection').click();
         // A restored chat hides the welcome panel. When no key is configured,
         // the connection button opens the manager directly.
-        if (!['key', 'connect'].includes((await getStatus()).ready)) await q('#modelResults [data-do=key]').click();
+        if (!['key', 'connect'].includes((await getStatus()).ready) && !(await page.evaluate(() => keyRefused()))) await q('#modelResults [data-do=key]').click();
       }
       await q('#apiKey').waitFor();
       assert.equal(await q('#modalTitle').textContent(), 'Vibdle API · 연결 관리');
@@ -285,8 +293,8 @@ async function check(browser, restored = false) {
       for (const id of ids) {
         await choice(id).click();
         assert.equal(await q('#apiKey').inputValue(), '');
-        if (useVault) page.once('dialog', (dialog) => dialog.accept());
         await q('.cloud-clear').click();
+        if (useVault) await q('.ext-confirm').getByText('지우기', { exact: true }).click();
         await q('.cloud-form').waitFor({ state: 'hidden' });
         await openManager();
       }
@@ -390,12 +398,12 @@ async function check(browser, restored = false) {
     console.log('PASS Vibdle API scope matches payload on first turn, follow-up, attachment and model switch');
     await openManager();
     if (useVault) {
-      page.once('dialog', (dialog) => dialog.dismiss());
       await q('.cloud-clear').click();
+      await q('.ext-confirm').getByText('취소').click();
       assert.equal((await getStatus()).configured, true);
-      page.once('dialog', (dialog) => dialog.accept());
     }
     await q('.cloud-clear').click();
+    if (useVault) await q('.ext-confirm').getByText('지우기', { exact: true }).click();
     await q('.cloud-form').waitFor({ state: 'hidden' });
     await waitReady();
     assert.equal((await getStatus()).configured, false);
@@ -403,6 +411,18 @@ async function check(browser, restored = false) {
     assert.equal(await q('.cloud-choices .registered').count(), ids.length - 1);
     assert.equal(await choice('openai').locator('.registered').count(), 0);
     // Removing a credential must not remove the provider's model preference.
+    await choice('openai').click();
+    refuse = true;
+    const checked = checks;
+    await q('#apiKey').fill('dummy-cloud-openai');
+    await q('[data-do=key-save]').click();
+    await q('.cloud-form [role=alert]').getByText(/OpenAI에서 이 키를 받아들이지 않았어요/).waitFor();
+    await waitReady();
+    assert.equal(checks, checked + 1);
+    assert.equal(await q('#connectionDot').getAttribute('data-state'), 'error');
+    refuse = false;
+    await q('#modal [data-do=close]').click();
+    await openManager();
     await choice('openai').click();
     await q('#apiKey').fill('dummy-cloud-openai');
     await q('[data-do=key-save]').click();

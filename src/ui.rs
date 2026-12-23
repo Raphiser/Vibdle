@@ -211,6 +211,8 @@ struct AgentBatch {
     active: bool,
     states: Vec<&'static str>,
     routes: Vec<Value>,
+    // Finished answers, so that a stopped batch keeps what it already has.
+    results: Vec<Value>,
     batch_id: Option<u32>,
 }
 
@@ -220,6 +222,21 @@ impl AgentBatch {
         if !self.routes.is_empty() {
             data["routes"] = json!(self.routes);
             data["batchId"] = json!(self.batch_id);
+        }
+        data
+    }
+    // Send each finished answer once. The browser lists those it already holds.
+    fn snapshot_after(&self, known: &[usize]) -> Value {
+        let mut data = self.snapshot();
+        let fresh: serde_json::Map<_, _> = self
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(i, result)| !result.is_null() && !known.contains(i))
+            .map(|(i, result)| (i.to_string(), result.clone()))
+            .collect();
+        if !fresh.is_empty() {
+            data["results"] = fresh.into();
         }
         data
     }
@@ -235,6 +252,7 @@ impl<'a> BatchGuard<'a> {
         }
         state.states = vec!["queued"; count];
         state.routes = vec![Value::Null; count];
+        state.results = vec![Value::Null; count];
         state.batch_id = None;
         state.active = true;
         Ok(Self(batch))
@@ -242,6 +260,11 @@ impl<'a> BatchGuard<'a> {
 
     fn set(&self, index: usize, state: &'static str) {
         self.0.lock().unwrap().states[index] = state;
+    }
+    fn finished(&self, index: usize, state: &'static str, reply: &Value) {
+        let mut batch = self.0.lock().unwrap();
+        batch.states[index] = state;
+        batch.results[index] = reply.clone();
     }
     fn assigned(&self, index: usize, destination: Value) {
         let mut batch = self.0.lock().unwrap();
@@ -261,10 +284,13 @@ impl Drop for BatchGuard<'_> {
 struct Decision {
     id: String,
     allow: bool,
+    // Ask for more time to read the request. Nothing runs yet.
+    #[serde(default)]
+    extend: bool,
 }
 struct Server {
     requests: requests::Requests,
-    approvals: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<bool>>>,
+    approvals: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Option<bool>>>>,
     profile: Profile,
     name: String,
     session: http::Session,
@@ -395,20 +421,26 @@ fn validate_model(model: &str) -> Result<()> {
 }
 
 const APPROVAL_WAIT: Duration = Duration::from_secs(120);
+const APPROVAL_EXTENSIONS: usize = 4;
 
 // Silence is never consent: an expired, closed or cancelled request runs nothing.
 fn decision(
-    answer: &std::sync::mpsc::Receiver<bool>,
+    answer: &std::sync::mpsc::Receiver<Option<bool>>,
     wait: Duration,
     current: &dyn Fn() -> crate::Result<()>,
 ) -> crate::Result<bool> {
     use std::sync::mpsc::RecvTimeoutError::Timeout;
-    let deadline = Instant::now() + wait;
+    let mut deadline = Instant::now() + wait;
+    let mut extensions = 0;
     while Instant::now() < deadline {
         current()?;
         match answer.recv_timeout(Duration::from_millis(250).min(wait)) {
-            Ok(value) => return Ok(value),
-            Err(Timeout) => continue,
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) if extensions < APPROVAL_EXTENSIONS => {
+                extensions += 1;
+                deadline = Instant::now() + wait;
+            }
+            Ok(None) | Err(Timeout) => continue,
             Err(_) => break,
         }
     }
@@ -425,8 +457,22 @@ fn an_unanswered_approval_expires_without_consent() {
     assert!(error.contains("실행하지 않았습니다"));
     let stopped = decision(&rx, APPROVAL_WAIT, &|| Err("중단".into()));
     assert_eq!(stopped.unwrap_err(), "중단");
-    tx.send(false).unwrap();
+    tx.send(Some(false)).unwrap();
     assert_eq!(decision(&rx, short, &|| Ok(())), Ok(false));
+    // More time is granted a limited number of times and is not consent.
+    let started = Instant::now();
+    (0..9).for_each(|_| tx.send(None).unwrap());
+    assert!(decision(&rx, short, &|| Ok(())).is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let later = tx.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        later.send(None).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        later.send(Some(true)).unwrap();
+    });
+    let extended = decision(&rx, Duration::from_millis(200), &|| Ok(()));
+    assert_eq!(extended, Ok(true));
     drop(tx);
     assert!(decision(&rx, APPROVAL_WAIT, &|| Ok(())).is_err());
 }
@@ -680,14 +726,17 @@ impl Server {
             }
             (Method::Post, "/api/extensions/approval") => {
                 let decision: Decision = decode(&request.body)?;
-                let sender = self
-                    .approvals
-                    .lock()
-                    .unwrap()
-                    .remove(&decision.id)
+                let mut waiting = self.approvals.lock().unwrap();
+                let sender = if decision.extend {
+                    waiting.get(&decision.id).cloned()
+                } else {
+                    waiting.remove(&decision.id)
+                };
+                drop(waiting);
+                let sender = sender
                     .ok_or_else(|| Error::message(409, "이미 처리했거나 만료된 요청입니다."))?;
                 sender
-                    .send(decision.allow)
+                    .send((!decision.extend).then_some(decision.allow))
                     .map_err(|_| Error::message(409, "승인 시간 초과"))?;
                 json!({"ok":true})
             }
@@ -801,9 +850,11 @@ impl Server {
                 #[serde(deny_unknown_fields)]
                 struct Progress {
                     id: String,
+                    #[serde(default)]
+                    known: Vec<usize>,
                 }
-                self.requests
-                    .progress(&decode::<Progress>(&request.body)?.id)
+                let Progress { id, known } = decode(&request.body)?;
+                self.requests.progress(&id, &known)
             }
             (Method::Post, "/api/key") => self.profile.update_key(&request.body)?,
             // The browser asks for this only right after the user saves or picks a key.
@@ -1358,13 +1409,14 @@ impl Server {
             match engine.answer(&[], task, false, &mut |_| Ok(())) {
                 Ok(mut reply) => {
                     assignment.route.annotate(&mut reply);
-                    batch.set(
+                    batch.finished(
                         index,
                         if reply["truncated"] == true {
                             "truncated"
                         } else {
                             "done"
                         },
+                        &reply,
                     );
                     reply
                 }

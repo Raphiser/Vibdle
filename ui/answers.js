@@ -269,7 +269,8 @@ function answerActions(container, entry, item, body) {
     () => saveFinal(entry, item, undefined, stale),
     'Download'
   );
-  if (reviewing) save.title = '처음 요청과 대조하고 필요한 부분을 보완한 뒤 저장해요';
+  save.title = (reviewing ? '처음 요청과 대조하고 필요한 부분을 보완한 뒤 저장해요. ' : '') +
+    '마크다운 파일(.md)로 저장해요. Word나 한글에는 본문 복사로 붙여 넣으세요.';
   actions.prepend(save);
   if (canReview(entry, item)) save.classList.add('finish-primary');
   const more = element('details', undefined, 'answer-more');
@@ -396,7 +397,8 @@ function exportConversation() {
       e.prompt,
       Turns.hasGeneratedReply(e) ? '## 답변 · AI 생성' : '## 답변',
       ...(e.artifact && e.reply !== e.artifact.text ? [e.reply, '## 결과물'] : []),
-      Turns.exportText(e) || e.results?.map((r) => r && Turns.exportText(r)).join('\n\n') || '',
+      Turns.exportText(e),
+      ...(e.results || []).flatMap((r, i) => (r ? ['**' + (e.tasks?.[i] || '작업 ' + (i + 1)) + '**', Turns.exportText(r)] : [])),
     ].join('\n\n')
   );
   const open = chat.ask || chat.editing;

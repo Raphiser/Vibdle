@@ -19,7 +19,7 @@ const themeKey = 'vibdle_theme';
 const themeCookie = live && location.hostname === '127.0.0.1';
 const maxTasks = 32;
 const AUTO_SERVER = '@vibdle-auto';
-const storageNotice = '대화와 개인 기록은 이 기기에 암호화 없이 저장돼요. 앱을 제거해도 남아요. 삭제 방법은 설치 폴더의 PRIVACY.md를 확인하세요.';
+const storageNotice = '대화와 개인 기록은 이 기기에 암호화 없이 저장돼요. 앱을 제거해도 남아요. 대화는 대화 옵션에서, 개인 기록은 개인 비서에서 하나씩 지울 수 있어요. 한꺼번에 지우는 폴더 위치와 순서는 설치 폴더의 PRIVACY.md에 있어요.';
 const transportNotice = 'HTTP로 보내는 내용은 암호화되지 않아요. 다른 기기로 인증 키를 보낼 때는 HTTPS가 필요해요.';
 const migrateModelId = (id) => (id === '@rizz-auto' ? AUTO_SERVER : id);
 const maxPromptBytes = 65_536;
@@ -127,6 +127,8 @@ function openDialog(title, children, wide = false) {
   content.replaceChildren(...children);
   modal.classList.toggle('wide', wide);
   if (!modal.open) modal.showModal();
+  // Callers with a first field move the focus on from here.
+  $('modalTitle').focus({ preventScroll: true });
 }
 
 function closeDialog() {
@@ -296,7 +298,7 @@ function readLanguage(profile) {
 function languageSettings() {
   if (!sessionProfile) return;
   const form = element('form', undefined, 'language-form');
-  form.append(element('p', 'Vibdle가 이 기기에서 질문의 언어를 감지합니다. 선택한 설정은 다음 요청부터 적용됩니다.'));
+  form.append(element('p', 'Vibdle이 이 기기에서 질문의 언어를 감지합니다. 선택한 설정은 다음 요청부터 적용됩니다.'));
   function choice(value, title, hint) {
     const row = element('label', undefined, 'language-option');
     const radio = element('input');
@@ -419,7 +421,7 @@ function tokenSettings(id = model, retry = null) {
       closeDialog();
     };
     update();
-    openDialog('이 답변의 토큰 설정', [form]);
+    openDialog('이 답변의 답변 길이', [form]);
     return;
   }
   function toggle(text, checked) {
@@ -448,7 +450,7 @@ function tokenSettings(id = model, retry = null) {
     closeDialog();
   };
   update();
-  openDialog('토큰 설정', [form]);
+  openDialog('답변 길이', [form]);
 }
 
 function usageText(item) {
@@ -514,7 +516,7 @@ function resultDetails(container, entry, item, index) {
     )
   );
   const buttons = element('div');
-  const adjust = action('토큰 설정', null, 'SlidersHorizontal');
+  const adjust = action('답변 길이', null, 'SlidersHorizontal');
   adjust.onclick = () =>
     item.route?.harness?.source === 'model' ? tokenSettings(item.route.model, item) : tokenSettings(entry.model);
   const more = action(item.reply ? '이어서 생성' : '다시 생성', null, 'ArrowRight');
@@ -548,7 +550,10 @@ async function readChat(body, stream, onFrame, kind = 'chat') {
     body,
   });
   if (response.status === 409) connectionConflict();
-  if (!response.ok) throw apiError((await response.json().catch(() => null))?.error || '응답 연결 실패');
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    throw Object.assign(apiError(data?.error || '응답 연결 실패'), { kind: data?.errorKind });
+  }
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = '';
   try {
@@ -561,7 +566,7 @@ async function readChat(body, stream, onFrame, kind = 'chat') {
       for (const line of frames) {
         if (!line.trim()) continue;
         const frame = JSON.parse(line);
-        if (frame.error) throw apiError(frame.error);
+        if (frame.error) throw Object.assign(apiError(frame.error), { kind: frame.errorKind });
         if (frame.result) return frame.result;
         if (frame.approval) {
           await approveTools(frame);
@@ -748,6 +753,7 @@ async function request(path, body) {
   if (!response.ok)
     throw Object.assign(apiError(data?.error || '요청에 실패했습니다 (' + response.status + ').'), {
       httpStatus: response.status,
+      kind: data?.errorKind,
     });
   if (!data || typeof data !== 'object') throw apiError('Vibdle 엔진의 응답 형식이 올바르지 않습니다.');
   return data;
@@ -897,7 +903,7 @@ function renderControls() {
   $('cloudButton').hidden = status?.profile !== 'openrouter';
   $('budgetValue').textContent = fmt(model === AUTO_SERVER ? preferences.maxTokens : cap(model, preferences.maxTokens));
   $('budgetButton').title =
-    (model === AUTO_SERVER ? '공통 기본 설정' : '토큰 설정') + ' · 요청당 최대 ' + fmt(preferences.maxTokens) + '개';
+    (model === AUTO_SERVER ? '공통 기본 설정' : '답변 길이') + ' · 요청당 최대 ' + fmt(preferences.maxTokens) + '개';
   $('model').textContent = model ? modelLabel(model) : '모델 선택';
   $('model').parentElement.title = model || '모델 선택';
   const agents = mode === 'agents';
@@ -945,6 +951,16 @@ $('composer').addEventListener('submit', (event) => {
   void submitPrompt();
 });
 
+function dayLabel(time) {
+  if (!Number.isFinite(time)) return '';
+  const day = (value) => new Date(value).setHours(0, 0, 0, 0);
+  const ago = Math.round((day(Date.now()) - day(time)) / 86400000);
+  if (ago <= 1) return ago === 1 ? '어제' : '오늘';
+  const date = new Date(time);
+  const year = date.getFullYear();
+  return (year === new Date().getFullYear() ? '' : year + '년 ') + (date.getMonth() + 1) + '월 ' + date.getDate() + '일';
+}
+
 function renderRecent() {
   const recent = $('recent');
   recent.replaceChildren();
@@ -952,6 +968,7 @@ function renderRecent() {
     const selection = chat.id === activeId;
     const button = action(chat.title, 'recent', null, { id: chat.id, className: selection ? 'active' : '' });
     if (selection) button.setAttribute('aria-current', 'page');
+    if (chat.updated) button.append(element('small', dayLabel(chat.updated), 'recent-day'));
     recent.append(button);
   });
   if (live && session.chats.length === 0) {
@@ -1001,8 +1018,24 @@ function harnessNote({ source, settings }) {
   );
 }
 
+// A stopped run keeps the tasks that had already finished.
+function appendFinishedTasks(response, entry) {
+  const finished = (entry.results || []).map((r, i) => [i, r]).filter(([, r]) => r?.reply?.trim());
+  if (!finished.length) return;
+  const box = element('details', undefined, 'agent-results');
+  box.open = true;
+  box.append(element('summary', '먼저 끝난 작업 ' + finished.length + '개의 결과'));
+  for (const [index, result] of finished) {
+    const article = element('section', undefined, 'agent-result');
+    article.append(element('h2', entry.tasks?.[index] || '작업 ' + (index + 1)), answerBody(result.reply));
+    box.append(article);
+  }
+  response.append(box);
+}
+
 function entryElements(entry) {
-  const bubble = element('div', entry.prompt, 'bubble message-text');
+  const bubble = element('div', undefined, 'bubble message-text');
+  bubble.append(element('span', '내 질문 ', 'sr-only'), entry.prompt);
   const response = element('article', undefined, 'response');
   if (entry.tools?.length)
     bubble.append(
@@ -1057,6 +1090,7 @@ function entryElements(entry) {
     response.append(pending);
   } else if (entry.error) {
     response.append(element('p', entry.error, entry.responseStatus === 'cancelled' ? 'stopped-note' : 'inline-error'));
+    appendFinishedTasks(response, entry);
   } else if (entry.kind === 'agents') {
     const results = element('div', undefined, 'agent-results');
     (Array.isArray(entry.results) ? entry.results : []).forEach((result, index) => {
@@ -1116,6 +1150,7 @@ function renderMessages(scroll) {
   const list = $('messages');
   const view = [guideSize, showTechnical, model, qualityEnabled()].join('/');
   let keep = 0;
+  const held = list.contains(document.activeElement);
   if (chat && painted?.chat === chat && painted.view === view) {
     const limit = Math.min(entries.length, painted.count) - 1;
     while (keep < limit && entries[keep] === painted.entries[keep] &&
@@ -1132,7 +1167,26 @@ function renderMessages(scroll) {
     if (article && article.offsetHeight > $('scroll').clientHeight) article.scrollIntoView({ block: 'start' });
   }
   watchChoices();
+  if (held && !list.contains(document.activeElement)) focusAnswer();
   if (scroll === 'top') $('scroll').scrollTop = 0;
+}
+
+// Repainting removes the control that was just used. Continue from the answer
+// instead of the top of the page. A field in use keeps the focus.
+function focusAnswer() {
+  if (modal.open || ![document.body, null, $('send')].includes(document.activeElement)) return;
+  const article = $('messages').querySelector(':scope > .response:last-of-type');
+  if (!article) return;
+  article.tabIndex = -1;
+  article.focus({ preventScroll: true });
+}
+
+function announce(entry) {
+  $('announce').textContent =
+    entry.responseStatus === 'cancelled' ? '답변을 중단했어요.'
+      : entry.error || entry.partialError ? '답변을 완성하지 못했어요.'
+        : isClarification(entry) ? '확인할 질문이 있어요.'
+          : '답변이 완성됐어요.';
 }
 
 function renderScreen(scroll = 'end') {
@@ -1143,11 +1197,41 @@ function renderScreen(scroll = 'end') {
   renderMonitor();
 }
 
+// Requests that begin with the same starter differ only in their material.
+function chatTitle(prompt) {
+  const starter = starterTasks.find((task) => prompt.startsWith(task[2].trim()));
+  const material = starter && prompt.slice(starter[2].trim().length).trim().split('\n')[0].replace(/\s+/g, ' ').trim();
+  const text = material ? starter[0] + ' · ' + material : prompt.replace(/\s+/g, ' ');
+  return Array.from(text).slice(0, 46).join('');
+}
+
+function renameChat(chat) {
+  const form = element('form');
+  const label = element('label', '대화 이름');
+  const input = element('input');
+  Object.assign(input, { maxLength: 60, required: true, value: chat.title });
+  label.append(input);
+  form.append(label, action('저장', null, 'Check', { className: 'primary', type: 'submit' }));
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    const title = input.value.replace(/\s+/g, ' ').trim();
+    if (!title || operation || chat !== activeChat()) return;
+    chat.title = title;
+    closeDialog();
+    void saveSessions(chat);
+    renderScreen('keep');
+  };
+  openDialog('대화 이름 바꾸기', [form]);
+  input.focus();
+  input.select();
+}
+
+let askedMaterial = '';
 function ensureChat(prompt) {
   navigation++;
   let chat = activeChat();
   if (!chat) {
-    const title = Array.from(prompt.replace(/\s+/g, ' ')).slice(0, 46).join('');
+    const title = chatTitle(prompt);
     chat = { id: crypto.randomUUID(), title, entries: [] };
     if (finishWalkthrough()) chat.walkedThrough = true;
     session.chats.unshift(chat);
@@ -1259,6 +1343,11 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
   const input = choice?.label || typed;
   if (!input) return;
   const current = activeChat();
+  if (!choice && !retry && !current?.ask && !attachedFiles().length && askedMaterial !== typed &&
+      starterTasks.some((task) => task[2].trim() === typed)) {
+    askedMaterial = typed;
+    return notifyUser('정리할 내용을 이어서 붙여 넣거나 파일을 첨부해 주세요. 그대로 보내려면 한 번 더 누르세요.', true);
+  }
   if (missingAttachments.has(activeId) && !attachedFiles().length)
     return notifyUser('원본 파일을 다시 첨부하거나 ‘첨부 없이 작성’을 선택해 주세요.', true);
   const continuesTask = Boolean(!choice && !current?.ask && !attachedFiles().length && Turns.complete(current?.entries.at(-1)) && input.length < 180 &&
@@ -1584,7 +1673,7 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
       return;
     }
     if (!operation.stopping) {
-      if (/HTTP (?:401|403)/.test(failure.message)) rejectedKey = keyRevision;
+      if (failure.kind === 'auth' || (!failure.kind && /HTTP (?:401|403)/.test(failure.message))) rejectedKey = keyRevision;
       if (status?.profile === 'local') void loadModels(true);
       else void loadStatus();
     }
@@ -1595,12 +1684,16 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
           ? '답변 연결이 끊겼어요. 이미 실행한 작업이 있을 수 있으니 확인 후 다시 시도하세요.'
           : failure.message)
     );
+    if (failure.kind && !operation.stopping && !operation.stopMessage) entry.errorKind = failure.kind;
     if (entry.reply) {
       entry.partialError = error.message;
       return;
     }
     if (entry.kind === 'agents' || (isWork(entry.kind) && entry.plan)) {
       entry.states = entry.states.map((s) => (!s || ['running', 'queued'].includes(s) ? 'unknown' : s));
+      // A saved batch needs an answer or a reason in every slot.
+      if (entry.kind === 'agents' && entry.results)
+        entry.results = entry.tasks.map((_, i) => entry.results[i] || { error: '결과를 받기 전에 멈췄어요.', skipped: true });
       entry.error = error.message + ' · 작업별 결과를 먼저 확인하세요. 재전송하면 도구가 다시 실행될 수 있습니다.';
     } else entry.error = error.message;
     if (!entry.plan && !drafts.get(chat.id)) {
@@ -1624,7 +1717,14 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
     const saved = tx.finish(saveSessions, stopped);
     operation = null;
     void checkOptimization(true);
-    if (activeId === chat.id) renderScreen('answer');
+    if (activeId === chat.id) {
+      // Someone reading further up stays where they are.
+      const view = $('scroll');
+      const reading = view.scrollHeight - view.clientHeight - view.scrollTop > 100;
+      renderScreen(reading ? 'keep' : 'answer');
+      announce(entry);
+      focusAnswer();
+    }
     else {
       renderControls();
       renderMonitor();
@@ -1633,13 +1733,23 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
   }
 }
 
+function agentResult(result) {
+  return {
+    route: result.route,
+    reply: result.reply,
+    truncated: Boolean(result.truncated),
+    calls: result.calls || [accounting(result)],
+    languageAction: result.languageAction,
+  };
+}
+
 async function runAgents(entry, body, batchId) {
-  const progress = JSON.stringify({ id: operation.id });
   let settled = false;
   let timer;
   const poll = async () => {
     try {
-      const data = await request('agents/progress', progress);
+      const known = Object.keys(entry.results || {}).map(Number).filter((i) => entry.results[i]);
+      const data = await request('agents/progress', JSON.stringify({ id: operation.id, known }));
       if (
         settled ||
         data.batchId !== batchId ||
@@ -1648,6 +1758,9 @@ async function runAgents(entry, body, batchId) {
       )
         return;
       if (data.states.some((value) => !Object.hasOwn(stateLabels, value))) return;
+      // Kept with the question if the batch is stopped before the end.
+      for (const [index, result] of Object.entries(data.results || {}))
+        if (typeof result?.reply === 'string') (entry.results ||= [])[index] = agentResult(result);
       if (data.states.some((value, index) => entry.states[index] !== value)) {
         entry.states = data.states;
         entry.routes = data.routes;
@@ -1668,13 +1781,7 @@ async function runAgents(entry, body, batchId) {
       throw apiError('에이전트 결과를 읽을 수 없습니다.');
     entry.results = data.results.map((result) =>
       typeof result?.reply === 'string'
-        ? {
-            route: result.route,
-            reply: result.reply,
-            truncated: Boolean(result.truncated),
-            calls: result.calls || [accounting(result)],
-            languageAction: result.languageAction,
-          }
+        ? agentResult(result)
         : {
             error: typeof result?.error === 'string' ? result.error : '에이전트 결과를 읽을 수 없습니다.',
             skipped: result?.skipped === true,
@@ -1986,7 +2093,7 @@ function renderAdvanced(error) {
   view.append(check, element('span', '상세 화면 · 모델, 토큰, 실행 정보와 서버 부하 표시'));
   const connection =
     status?.profile === 'local'
-      ? action('폐쇄망 LLM 서버 관리', 'servers', 'Network')
+      ? action('사내 AI 서버 관리', 'servers', 'Network')
       : action('API 연결 관리 · ' + cloudName(), 'key', 'Plug');
   pane.replaceChildren(
     view,
@@ -1995,7 +2102,7 @@ function renderAdvanced(error) {
     connection,
     action('모델 선택 · ' + (modelLabel(model) || '선택 필요'), 'models', 'Cpu'),
     action('실행 모드 및 수동 분할', 'advanced-mode', 'Workflow'),
-    action('토큰 설정 · ' + fmt(preferences.maxTokens), 'tokens', 'SlidersHorizontal'),
+    action('답변 길이 · ' + fmt(preferences.maxTokens), 'tokens', 'SlidersHorizontal'),
     action('답변 언어와 자동 교정', 'language', 'MessageSquare'),
     action('도구 및 스킬 관리 · MCP, REST API', 'extensions', 'Plug'),
     action('서버 부하 및 작업 진행 상황', 'monitor', 'Activity'),
@@ -2037,7 +2144,7 @@ function renderAdvanced(error) {
   if (optimization.pending.length)
     pane.append(element('p', '설정 준비 중 · ' + optimization.pending.join(', '), 'diagnostic-progress'));
   pane.append(
-    action('에이전트 종합 진단', 'probe', 'ListChecks'),
+    action('모델 점검', 'probe', 'ListChecks'),
     action('실행 설정으로 돌아가기', 'settings', 'Settings')
   );
 }
@@ -2172,7 +2279,7 @@ async function showServers() {
       '서버 주소는 /v1로 끝나야 해요. ' + transportNotice + ' ' + storageNotice
     )
   );
-  openDialog('사내 AI 연결 · 폐쇄망 LLM 서버', [pane], true);
+  openDialog('사내 AI 연결', [pane], true);
   const entries = [];
   let pending = false;
   function lock(value) {
@@ -2321,6 +2428,10 @@ async function showServers() {
         notice.className = 'inline-error';
         notice.textContent = '연결 실패 · 서버 주소와 네트워크를 확인하세요.' + (saving ? ' 설정만 저장했어요.' : '');
       } else if (saving) notice.textContent = '연결됨 · ' + notice.textContent;
+      if (data.settingsError) {
+        notice.className = 'inline-error';
+        notice.textContent = data.settingsError;
+      }
       done.hidden = !saving || !online;
     } catch (error) {
       notice.className = 'inline-error';
@@ -2348,6 +2459,8 @@ function showModels() {
     spellcheck: false,
   });
   input.setAttribute('aria-label', '모델 이름 검색');
+  for (const [name, value] of [['role', 'combobox'], ['aria-expanded', 'true'], ['aria-controls', 'modelList'], ['aria-autocomplete', 'list']])
+    input.setAttribute(name, value);
   form.append(input);
   const custom = element('details', undefined, 'custom-model');
   const direct = element('input');
@@ -2389,6 +2502,7 @@ function showModels() {
           : rows.length - 1
         : (index + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
     rows.forEach((row, i) => row.classList.toggle('highlight', i === next));
+    input.setAttribute('aria-activedescendant', rows[next].id);
     rows[next].scrollIntoView({ block: 'nearest' });
   };
   form.onsubmit = (event) => {
@@ -2407,7 +2521,10 @@ function updateModelDialog() {
   const results = $('modelResults');
   if (!results) return;
   const q = $('modelSearch').value.trim();
-
+  // The list also refreshes on its own. Keep the row someone has reached.
+  const focused = results.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const marked = results.querySelector('.highlight')?.dataset.id;
+  $('modelSearch').removeAttribute('aria-activedescendant');
   results.replaceChildren();
   const matching = catalog.filter((id) => (id + ' ' + modelLabel(id)).toLowerCase().includes(q.toLowerCase()));
   const info = catalogLoading
@@ -2418,17 +2535,31 @@ function updateModelDialog() {
   if (status?.profile === 'openrouter') results.append(action('API 연결 관리 · ' + cloudName(), 'key', 'Plug'));
   if (catalogError) results.append(action('모델 목록 새로고침', 'models-refresh', 'RefreshCw'));
   const list = element('div', undefined, 'modal-list');
-  matching.forEach((id) => {
+  list.id = 'modelList';
+  list.setAttribute('role', 'listbox');
+  list.setAttribute('aria-label', '모델 목록');
+  matching.forEach((id, index) => {
     if (id === AUTO_SERVER && results.dataset.returnTo === 'probe') return;
     const button = action(id === AUTO_SERVER ? modelLabel(id) : id, 'model-choose', id === model ? 'Check' : 'Cpu', {
       id,
     });
+    button.id = 'modelRow' + index;
+    button.setAttribute('role', 'option');
+    button.setAttribute('aria-selected', String(id === model));
     if (id === model) button.setAttribute('aria-current', 'true');
+    if (id === marked) {
+      button.classList.add('highlight');
+      $('modelSearch').setAttribute('aria-activedescendant', button.id);
+    }
     const vision = modelLimits.get(id)?.image;
     if (vision !== undefined) button.append(element('small', vision ? '이미지 지원' : '텍스트 전용', 'push'));
     list.append(button);
   });
   results.append(list);
+  if (focused) {
+    const same = [...results.querySelectorAll('button')].find((b) => b.dataset.do === focused.do && b.dataset.id === focused.id);
+    (same || $('modelSearch')).focus();
+  }
 }
 
 function chooseModel(id) {
@@ -2650,7 +2781,7 @@ function renderReport(pane, data) {
     });
     apply.disabled = harnessBusy || applied || Boolean(operation) || keyUpdating;
     card.append(
-      element('h3', '추천 하네스 설정'),
+      element('h3', '추천 실행 설정'),
       settings,
       reasons,
       apply,
@@ -2722,7 +2853,7 @@ function showProbe() {
     )
   );
   const check = action(
-    busy ? '진단 중…' : report ? '다시 진단' : '종합 진단 실행',
+    busy ? '진단 중…' : report ? '다시 진단' : '모델 점검 실행',
     'probe-run',
     report ? 'RefreshCw' : 'Play',
     { className: report ? 'diagnostic-again' : 'primary' }
@@ -2730,7 +2861,7 @@ function showProbe() {
   check.disabled = busy || harnessBusy || Boolean(operation) || keyUpdating;
   if (model === AUTO_SERVER) pane.append(action('진단할 모델 선택', 'models', 'Cpu', { className: 'primary' }));
   else pane.append(check);
-  openDialog('에이전트 종합 진단', [pane], Boolean(report));
+  openDialog('모델 점검', [pane], Boolean(report));
 }
 
 async function runProbe() {
@@ -2771,6 +2902,8 @@ function showMenu() {
   if (activeChat()) options.push(localButton('대화 파일로 저장', exportConversation, 'Download'));
   options.push(action('업무 양식', 'templates', 'Library'), action('실행 설정', 'settings', 'Settings'));
   const chat = activeChat();
+  if (chat && !operation && !confirming)
+    options.push(localButton('대화 이름 바꾸기', () => renameChat(chat), 'SquarePen'));
   if (chat && !operation && !confirming)
     options.push(localButton('이 대화 삭제', () => conversations.confirmDelete(chat), 'Trash2', 'history-remove'));
   openDialog('대화 옵션', options);

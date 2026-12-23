@@ -19,13 +19,20 @@ Both editions open in a browser on your computer. Choose the edition that connec
 
 1. From **Assets** on the [release page](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.1-beta), download **one file** from the table and `SHA256SUMS.txt`. Local needs a separate model server running to generate documents.
 2. In your download folder, run the command below for your system. Compare the result with the value next to the same filename in `SHA256SUMS.txt`. If they differ, stop before opening the file. This release has no Windows publisher signature, macOS Developer ID signature or Apple notarization. You can also [verify the build’s origin](../README.en.md#verify-a-release).
-3. On **Windows**, run the installer, then open **Vibdle Local** or **Vibdle API** from the Start menu. On **Mac**, unzip the archive and open **Vibdle Local.command** or **Vibdle API.command**. Keep the `dist` folder beside the launcher.
+3. On **Windows**, run the installer, then open **Vibdle Local** or **Vibdle API** from the Start menu. On **Mac**, unzip the archive and open **Vibdle Local.command** or **Vibdle API.command**. Keep the `dist` folder beside the launcher. If a warning appears, see [Open a blocked app](#open-a-blocked-app).
 4. Leave the command window open while you use Vibdle. If your browser doesn’t open automatically, copy the full `http://127.0.0.1:…` address from that window into your browser. To quit Vibdle, press `Ctrl+C` in the command window.
 
 | Checksum tool | Command to run in the download folder |
 | --- | --- |
 | Windows PowerShell | `Get-FileHash .\Vibdle-*-Setup.exe -Algorithm SHA256` |
 | Mac Terminal | `shasum -a 256 Vibdle-*-macOS-arm64.zip` |
+
+### Open a blocked app
+
+This release isn’t signed or notarized, so your system may block the first launch. Continue **only if the checksum in step 2 matches**. On a work computer, ask your administrator first.
+
+- **Windows** · In the **Windows protected your PC** window, select **More info → Run anyway**. If **Run anyway** is missing, a company policy is blocking the app. Contact your administrator.
+- **Mac** · Close the warning and open **System Settings → Privacy & Security**. Scroll down, click **Open Anyway** and enter your Mac password. The button is available for about an hour after you try to open the app. If macOS also blocks the program in the `dist` folder, repeat these steps.
 
 ## Connect Vibdle Local
 
@@ -41,9 +48,10 @@ If you see **사내 AI 연결됨** (Connected to internal AI) at the top, skip t
 ![Vibdle API on first launch, with the button to select a provider and enter a key in the center](images/vibdle-api.png)
 
 1. Click **API 선택 및 키 등록** (Choose a provider and enter a key). OpenRouter is selected by default. Choose your provider and check the destination, terms, data handling and pricing.
-2. Enter your key only in the **API 키** (API key) field for that provider. When you first add a key, clear the save checkbox to use it for this session only. Saved keys go into Windows Credential Manager or macOS Keychain.
-3. Click **API 키 적용 및 연결** (Apply key and connect) and choose a model. If you already saved a key, click **API 연결 확인 → 연결하고 모델 조회** (Confirm API connection → Connect and list models). OpenRouter’s **키 없이 공개 모델 목록 조회** lets you browse public models without a key. You still need a key to send a request.
-4. To change providers or keys, open **메뉴 열기 → API 연결 관리** (Open menu → Manage API connections). Click **등록한 키 지우기** (Remove key) to delete a key from this device. To revoke the key, use your provider’s website.
+2. If you don’t have a key, sign in to your provider and create one. [OpenRouter](https://openrouter.ai/settings/keys) · [OpenAI](https://platform.openai.com/api-keys) · [Anthropic](https://platform.claude.com/settings/keys). Copy it right away, since the full key may be shown only once. Most providers ask for a payment method or credits first.
+3. Enter your key only in the **API 키** (API key) field for that provider. When you first add a key, clear the save checkbox to use it for this session only. Saved keys go into Windows Credential Manager or macOS Keychain.
+4. Click **API 키 적용 및 연결** (Apply key and connect) and choose a model. If you already saved a key, click **API 연결 확인 → 연결하고 모델 조회** (Confirm API connection → Connect and list models). OpenRouter’s **키 없이 공개 모델 목록 조회** lets you browse public models without a key. You still need a key to send a request.
+5. To change providers or keys, open **메뉴 열기 → API 연결 관리** (Open menu → Manage API connections). Click **등록한 키 지우기** (Remove key) to delete a key from this device. To revoke the key, use your provider’s website.
 
 > **Before sending your first request**, check the provider, model, number of previous exchanges and attachments. Expand **보낼 질문 확인** (Preview request) to read the full prompt. A request can include up to eight previous question-and-answer pairs. Follow-ups may go out immediately. Switching providers keeps your conversation, so start a **새 대화** (New chat) to keep earlier messages private. Reviews and retries may incur extra charges.
 

@@ -95,6 +95,7 @@ function setupDesk() {
   size.append(element('small', '가'), element('b', '가'));
   function setSize(large) {
     $('shell').classList.toggle('large-text', large);
+    document.body.classList.toggle('large-text', large);
     size.setAttribute('aria-pressed', String(large));
   }
   const sizeKey = 'vibdle_large_text';

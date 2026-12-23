@@ -488,6 +488,21 @@ function questionSpec(ask) {
 function failureActions(entry) {
   const text = entry.error || entry.partialError || '';
   if (entry.responseStatus === 'cancelled') return ['다시 시도', '질문 수정'];
+  const server = status?.profile === 'openrouter' ? 'API 키 바꾸기' : '연결 설정';
+  const byKind = {
+    auth: [server, '다시 시도', '질문 수정'],
+    context: ['질문 수정', '새 대화 시작', '다른 모델 선택'],
+    settings: ['연결 설정', '질문 수정'],
+    credit: ['다른 모델 선택', '다시 시도', '질문 수정'],
+    request: ['다른 모델 선택', '질문 수정', '설정 열기'],
+    tool: ['질문 수정', '다시 시도', '설정 열기'],
+    approval: ['다시 시도', '질문 수정'],
+    plan: ['다시 시도', '질문 수정', '다른 모델 선택'],
+  };
+  for (const kind of ['rate', 'busy', 'timeout', 'server']) byKind[kind] = ['다시 시도', '다른 모델 선택', '질문 수정'];
+  for (const kind of ['refused', 'dns', 'tls', 'connection']) byKind[kind] = ['연결 확인', '다시 시도', '질문 수정'];
+  if (byKind[entry.errorKind]) return byKind[entry.errorKind];
+  // Saved by an earlier version, or raised in this window.
   if (/HTTP (?:401|403)/.test(text))
     return [status?.profile === 'openrouter' ? 'API 키 바꾸기' : '연결 설정', '다시 시도', '질문 수정'];
   if (/HTTP (?:402|429)|시간 초과/.test(text)) return ['다시 시도', '다른 모델 선택', '질문 수정'];

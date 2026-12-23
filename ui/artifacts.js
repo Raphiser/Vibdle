@@ -45,6 +45,16 @@ function restoreVersion(chat, entry, v) {
   saveSessions(chat);
   renderScreen('keep');
 }
+// Count repeated lines, so that removing one of two equal rows still shows.
+function markLines(text, other) {
+  const left = new Map();
+  for (const line of other.split('\n')) left.set(line, (left.get(line) || 0) + 1);
+  return text.split('\n').map((line) => {
+    const count = left.get(line) || 0;
+    if (count) left.set(line, count - 1);
+    return [line, !count];
+  });
+}
 function compareVersions(entry) {
   const chat = activeChat(),
     all = versionsFor(chat.entries, entry.task.id);
@@ -66,9 +76,11 @@ function compareVersions(entry) {
       parent.replaceChildren(
         element('strong', (kind === 'removed' ? '이전 · ' : '현재 · ') + '버전 ' + v.number + ' · ' + v.reason)
       );
-      const unchanged = new Set(other.text.split('\n'));
-      for (const line of v.text.split('\n'))
-        parent.append(element('div', line || ' ', unchanged.has(line) ? '' : kind));
+      for (const [line, changed] of markLines(v.text, other.text)) {
+        const row = element('div', line || ' ', changed ? kind : '');
+        if (changed && line.trim()) row.prepend(element('b', kind === 'removed' ? '삭제 ' : '추가 '));
+        parent.append(row);
+      }
     }
     side(old, a, b, 'removed');
     side(current, b, a, 'inserted');
@@ -79,7 +91,7 @@ function compareVersions(entry) {
   grid.append(old, current);
   openDialog(
     '결과물 비교',
-    [picker, grid, element('p', '내용이 달라진 줄에 색을 표시해요. 복원해도 최신 요청과 전체 이력은 남아요.'), restore],
+    [picker, grid, element('p', '달라진 줄에 ‘삭제’와 ‘추가’를 표시해요. 복원해도 최신 요청과 전체 이력은 남아요.'), restore],
     true
   );
 }

@@ -62,8 +62,9 @@ const conversations = (() => {
     $('footProfile').classList.toggle('history-error', failed.size > 0);
   }
 
-  function restore({ chat, version }) {
+  function restore({ chat, version, updated }) {
     versions.set(chat.id, version);
+    if (updated) chat.updated = updated;
     if (chat.deferred) return chat;
     for (const entry of chat.entries) if (entry.model === '@rizz-auto') entry.model = AUTO_SERVER;
     snapshots.set(chat.id, snapshot(chat));
@@ -170,6 +171,7 @@ const conversations = (() => {
           activate,
         });
         versions.set(id, result.version);
+        chat.updated = result.updated;
         retries.delete(id);
         if (activate) failed.delete('active');
       } catch (error) {
@@ -259,7 +261,7 @@ const conversations = (() => {
           // without retaining the old tab's unsaved version or its draft.
           const index = session.chats.indexOf(chat);
           if (index !== -1) {
-            if (versions.has(chat.id)) session.chats[index] = { id: chat.id, title: chat.title, deferred: true };
+            if (versions.has(chat.id)) session.chats[index] = { id: chat.id, title: chat.title, updated: chat.updated, deferred: true };
             else session.chats.splice(index, 1);
           }
           for (const map of [drafts, toolsByChat, attachmentsByChat, retries, snapshots]) map.delete(chat.id);

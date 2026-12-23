@@ -421,6 +421,7 @@ function askBeforeSend(title, paragraphs, accept) {
     decline,
     localButton(accept, () => dialog.close('allow'), 'Check', 'primary push')
   );
+  dialog.setAttribute('aria-label', title);
   dialog.append(element('h3', title), ...paragraphs.filter(Boolean).map((t) => t instanceof Node ? t : element('p', t)), bar);
   document.body.append(dialog);
   return new Promise((resolve) => {
@@ -465,6 +466,7 @@ async function showTemplates() {
         placeholder: '자주 쓰는 지시문을 입력하세요.',
       });
       const error = element('p', '', 'inline-error');
+      error.setAttribute('role', 'alert');
       const l1 = element('label', '양식 이름'),
         l2 = element('label', '요청문');
       l1.append(name);
@@ -496,7 +498,7 @@ async function showTemplates() {
         localButton(item.name, () => useTemplate(item.prompt + '\n\n'), 'FileText'),
         localButton('편집', () => edit(idx)),
         localButton('삭제', async () => {
-          if (!confirm('이 양식을 삭제할까요?')) return;
+          if (!(await askBeforeSend('양식을 삭제할까요?', ['‘' + item.name + '’ 양식을 지워요. 되돌릴 수 없어요.'], '삭제'))) return;
           try {
             await save(data.items.filter((_, i) => i !== idx));
           } catch (e) {
@@ -574,7 +576,7 @@ async function showQuickConnect() {
     const data = await request('servers');
     if (!form.isConnected) return;
     // Never replace a managed pool with a single connection.
-    if (data.servers.length !== 1) return showServers();
+    if (data.settingsError || data.servers.length !== 1) return showServers();
     const current = data.servers[0];
     const spec = current.server;
     const url = element('input');
@@ -603,8 +605,7 @@ async function showQuickConnect() {
       secret = element('label', 'API 키');
     name.append(url);
     secret.append(key);
-    notice.className = current.online ? '' : 'inline-error';
-    notice.textContent = current.online ? '현재 주소에 연결됐어요.' : '사내망 접속과 주소를 확인하세요.';
+    notice.textContent = current.online ? '현재 주소에 연결됐어요.' : '아직 연결된 서버가 없어요. 주소를 입력하고 연결을 확인하세요.';
     const connect = action('연결 확인 후 저장', null, 'Check', { type: 'submit', className: 'primary' });
     form.replaceChildren(
       element('p', '담당자에게 받은 주소를 /v1까지 입력하세요. API 키는 앱을 종료할 때까지만 보관해요.'),
@@ -634,8 +635,10 @@ async function showQuickConnect() {
       try {
         const checked = (await send(true)).servers[0];
         if (!form.isConnected) return;
-        if (!checked?.online || !checked.models?.length)
-          throw Error('사용할 AI를 찾지 못해 저장하지 않았어요. 서버 주소와 API 키를 확인하세요.');
+        if (!checked?.online)
+          throw Error('저장하지 않았어요. ' + (checked?.error || '서버 주소와 사내망 접속을 확인하세요.'));
+        if (!checked.models?.length)
+          throw Error('서버는 찾았지만 사용할 모델이 없어 저장하지 않았어요. 서버에 모델이 실행 중인지 담당자에게 확인하세요.');
         if (operation || harnessBusy) throw Error('진행 중인 요청이 끝난 뒤 다시 시도하세요.');
         await refreshServers((await send(false)).keyRevision);
         if (!form.isConnected) return;

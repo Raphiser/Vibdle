@@ -41,11 +41,11 @@ impl Requests {
             state,
         })
     }
-    pub(super) fn progress(&self, id: &str) -> serde_json::Value {
+    pub(super) fn progress(&self, id: &str, known: &[usize]) -> serde_json::Value {
         let state = self.0.lock().unwrap().get(id).cloned();
         state.map_or_else(
             || serde_json::json!({"states":[]}),
-            |s| s.progress.lock().unwrap().snapshot(),
+            |s| s.progress.lock().unwrap().snapshot_after(known),
         )
     }
     pub fn cancel(&self, id: &str) -> bool {
@@ -111,13 +111,40 @@ fn progress_and_cancellation_are_isolated_across_tabs() {
     a.batch(&shared).lock().unwrap().states.push("queued");
     b.batch(&shared).lock().unwrap().states.push("running");
     assert!(legacy.batch(&shared).lock().unwrap().states.is_empty());
-    assert_eq!(requests.progress(left)["states"][0], "queued");
-    assert_eq!(requests.progress(right)["states"][0], "running");
+    assert_eq!(requests.progress(left, &[])["states"][0], "queued");
+    assert_eq!(requests.progress(right, &[])["states"][0], "running");
     assert!(requests.cancel(left));
     assert!(!a.active() && b.active() && legacy.active());
-    assert_eq!(requests.progress(left)["states"][0], "skipped");
-    assert_eq!(requests.progress(right)["states"][0], "running");
+    assert_eq!(requests.progress(left, &[])["states"][0], "skipped");
+    assert_eq!(requests.progress(right, &[])["states"][0], "running");
     drop(a);
-    assert_eq!(requests.progress(left)["states"], serde_json::json!([]));
-    assert_eq!(requests.progress(right)["states"][0], "running");
+    assert_eq!(
+        requests.progress(left, &[])["states"],
+        serde_json::json!([])
+    );
+    assert_eq!(requests.progress(right, &[])["states"][0], "running");
+}
+
+#[test]
+fn finished_answers_are_sent_once() {
+    let mut batch = AgentBatch {
+        states: vec!["done", "running", "done"],
+        results: vec![
+            serde_json::json!({"reply":"a"}),
+            serde_json::Value::Null,
+            serde_json::json!({"reply":"c"}),
+        ],
+        ..Default::default()
+    };
+    let first = batch.snapshot_after(&[]);
+    assert_eq!(
+        first["results"],
+        serde_json::json!({"0":{"reply":"a"},"2":{"reply":"c"}})
+    );
+    assert_eq!(
+        batch.snapshot_after(&[0])["results"],
+        serde_json::json!({"2":{"reply":"c"}})
+    );
+    batch.results[1] = serde_json::json!({"reply":"b"});
+    assert!(batch.snapshot_after(&[0, 1, 2]).get("results").is_none());
 }

@@ -741,7 +741,7 @@ function evidenceLines(draft) {
 // Retain layout for checking document format, but give reference IDs only
 // to content. The ID map is rebuilt from the exact draft on every review.
 function tableEvidence(draft) {
-  if (!draft.includes('|') || !/^\s*\|?\s*:?-{2,}:?\s*\|/m.test(draft)) return;
+  if (!draft.includes('|') || !/^[^\S\n]*\|?\s*:?-{2,}:?\s*\|/m.test(draft)) return;
   const entries = Object.entries(evidenceLines(draft)),
     ids = new Map(),
     rows = {};
@@ -2019,7 +2019,7 @@ function detailIssue({ goal, edits = [], choices = [], source = '', rules = [] }
       (!answer && !/[Oo○◯]\s*[/·]?\s*[Xx×]/u.test(question)) ||
       (!answer && /정답/.test(requests) && !/정답.{0,8}(?:없이|제외|말고|마|숨)/.test(requests)) ||
       /(?:거짓|참|맞|틀)[^\n?]{0,12}(?:인가요|나요|습니까)[, ]+\s*(?:거짓|참|맞|틀)/.test(question) ||
-      /^\s*[AB][.)]\s/m.test(body)
+      /^[^\S\n]*[AB][.)]\s/m.test(body)
     )
       return '요청한 OX 형식과 정답을 지켜 주세요.';
     if (!source && !edits.length && /초등|어린이/.test(goal) && /해설/.test(goal) &&
@@ -2029,7 +2029,7 @@ function detailIssue({ goal, edits = [], choices = [], source = '', rules = [] }
           questionText.replace(/\(O\/X\)\s*$/i,'').replace(/[\s.?!。]/g,'').endsWith(explanation.replace(/[\s.?!。]/g,''))))
         return '해설에서 문항을 되풀이하지 말고, 어린이가 이해할 예시나 이유를 설명하세요.';
     }
-    if (/(?:하나|한\s*(?:문제|개|문항)|1\s*문항)/.test(goal) && (body.match(/^\s*\d+[.)]\s/gm) || []).length > 1)
+    if (/(?:하나|한\s*(?:문제|개|문항)|1\s*문항)/.test(goal) && (body.match(/^[^\S\n]*\d+[.)]\s/gm) || []).length > 1)
       return '요청한 문제 수보다 문항이 많습니다.';
   }
   // Only compare a fully observable list, using unique objects from
@@ -2099,8 +2099,8 @@ function detailIssue({ goal, edits = [], choices = [], source = '', rules = [] }
     /(?:메뉴판|메뉴|음료|제품|상품).{0,40}(?:맛|소개|설명|문구)|(?:맛|향).{0,30}메뉴판/.test(requests) &&
     !/레시피|조합을?\s*(?:제안|추천)|개발|가상|예시|상상|아이디어/.test(requests)
   ) {
-    if (tableEvidence(body) && /^\s*\|[^|\n]+\|[ \t]*$/m.test(body) &&
-        /^\s*\|[^|\n]+\|[^|\n]+\|/m.test(body))
+    if (tableEvidence(body) && /^[^\S\n]*\|[^|\n]+\|[ \t]*$/m.test(body) &&
+        /^[^\S\n]*\|[^|\n]+\|[^|\n]+\|/m.test(body))
       return '메뉴 비교표에 한 칸짜리 행이 있어요. 각 메뉴의 특징을 채우고 별도 설명은 표 밖에 적어 주세요.';
     const ingredient = unsupportedIngredient(body,facts);
     if (ingredient)
@@ -2495,7 +2495,7 @@ function reviewIssue(context, draft) {
   if (context.preservedBody === null)
     return '직전 이야기에서 주인공을 하나로 특정할 수 없어요. 바꿀 이름과 새 이름을 모두 알려 주세요.';
   if (!/JSON|배열|인용|코드|원문\s*그대로/i.test(context.goal)) {
-    if (/^\s*\["\d+[.)]/m.test(draft) && /(?:장면|동화|이야기|그림책)/.test(context.goal))
+    if (/^[^\S\n]*\["\d+[.)]/m.test(draft) && /(?:장면|동화|이야기|그림책)/.test(context.goal))
       return '장면 번호 앞에 잘린 배열 표시가 남았어요.';
     if (/^\s*(?:\*\*)?처음 요청(?:\*\*)?[ \t]*\r?\n/.test(draft) && !/처음 요청/.test(context.goal))
       return '본문에 복사된 처음 요청과 편집 지시를 제거하세요.';
@@ -2505,16 +2505,16 @@ function reviewIssue(context, draft) {
   if (/\[{1,2}VIBDLE_NEXT\]/i.test(draft)) return '모델 내부의 제안 정보를 제거하고 본문만 남기세요.';
   const request = [context.goal, ...(context.edits || [])].join('\n');
   if (!/인용|검토|해설|작성\s*과정|문제\s*포함|직전\s*결과/.test(request) &&
-      (/^\s*[*#_ ]*직전\s*결과[*_:： \t]*\r?$/m.test(draft) ||
+      (/^[^\S\n]*[*#_ ]*직전\s*결과[*_:： \t]*\r?$/m.test(draft) ||
        /^(?:장면|[^.\n]{1,50}장면).{0,65}원본\s*장면.{0,70}대체된다[.。]/m.test(draft) ||
        /(?:요구사항과\s*일치합니다|제안된\s*형식에\s*맞춰.{0,50}작성합니다)/.test(draft)))
     return '이전 버전 표시나 수정 과정을 설명하는 문장을 결과물에서 빼세요.';
   if (!/수정할\s*문제|인용|검토\s*지시|코드|JSON|그대로\s*옮/.test(request) &&
-      /^\s*[-#>*_ ]*(?:수정할\s*문제(?:\s|[:：])|Vibdle 최종 검토 · |Revise the text to resolve|최신 직접 정정이 우선입니다|직전 보완안을 반영하지 않았어요|모든 단계는 제공된 자료 기반으로)/mi.test(draft))
+      /^[^\S\n]*[-#>*_ ]*(?:수정할\s*문제(?:\s|[:：])|Vibdle 최종 검토 · |Revise the text to resolve|최신 직접 정정이 우선입니다|직전 보완안을 반영하지 않았어요|모든 단계는 제공된 자료 기반으로)/mi.test(draft))
     return '결과물에 편집 지시가 복사됐어요. 지시를 제외한 실제 본문만으로 요청을 충족해야 합니다.';
   if (!/코드|JSON|로그|스키마|편집\s*지시|원문\s*그대로|인용/i.test(request) &&
       !context.source &&
-      /^\s*(?:\{\s*"(?:choices|criteria|edits|gaps|draft|action_ids|goal|reference)"\s*:|메뉴마다 이름을 원문 그대로|메뉴 이름이나 추천 문구로 재료)/m.test(draft))
+      /^[^\S\n]*(?:\{\s*"(?:choices|criteria|edits|gaps|draft|action_ids|goal|reference)"\s*:|메뉴마다 이름을 원문 그대로|메뉴 이름이나 추천 문구로 재료)/m.test(draft))
     return '본문에 내부 데이터나 편집 지시가 포함됐어요. 실제 결과만 남겨 주세요.';
   if (draftingRemnants(context, draft) !== draft)
     return '작성 지시나 검토 메모, 근거 없는 추가 안내를 빼고 요청한 결과만 남겨 주세요.';
@@ -2541,7 +2541,7 @@ function reviewIssue(context, draft) {
     return '본문 앞에 복사한 작성 지시를 제거하고 요청한 결과부터 시작하세요.';
   if (
     !/검토|평가|결과\s*확인|요구\s*조건|점검\s*결과/.test(request) &&
-    (/^\s*[*# ]*(?:결과\s*확인|검토\s*(?:결과|메모)|자체\s*평가)[* ]*[:：].*(?:조건|반영|요청|충족)/m.test(draft) ||
+    (/^[^\S\n]*[*# ]*(?:결과\s*확인|검토\s*(?:결과|메모)|자체\s*평가)[* ]*[:：].*(?:조건|반영|요청|충족)/m.test(draft) ||
       (!/근거/.test(request) && /\[근거\][\s\S]{0,180}(?:원문과\s*일치|원문\s*그대로\s*출력)/.test(draft)))
   )
     return '본문에 붙은 자체 평가 메모를 빼고 완성본만 남기세요.';
@@ -2575,7 +2575,7 @@ function reviewIssue(context, draft) {
   if (/그림책|동화|소설|장면|시놉시스/.test(context.goal) &&
       !/비평|비판|검토|평가|인용|그대로\s*(?:옮|쓰|써)|실패\s*[:：]|잘못된\s*요청/.test(request) &&
       (/^\s*[*# ]*(?:잘못된|모순된)\s*요청입니다[.。]/.test(draft) ||
-       /^\s*[*# ]*(?:실패|오류)\s*[:：]\s*(?:잘못된|요청|캐릭터|기존\s*답변|이전\s*답변)/m.test(draft)))
+       /^[^\S\n]*[*# ]*(?:실패|오류)\s*[:：]\s*(?:잘못된|요청|캐릭터|기존\s*답변|이전\s*답변)/m.test(draft)))
     return '창작물에 섞인 요청 평가와 편집 실패 설명을 제거하고 작품만 작성하세요.';
   if (/대화|대본|문답/.test(request) && /(?:직원|상담원|담당자)[이가은는]/.test(request)) {
     const proof = request.match(/([가-힣]{2,10})[을를]\s*요청/);
@@ -2592,7 +2592,7 @@ function reviewIssue(context, draft) {
           !/대사만|한\s*(?:명|사람|화자|마디)|답변만|독백|한쪽|혼자|메시지로/.test(request) &&
           new Set(turns.map(t => (t[1] || t[2]).trim())).size < 2 &&
           (draft.match(/[“「"]([^”」"\n]+)[”」"]/g) || []).length < 2 &&
-          (draft.match(/^\s*[-–—]\s+\S/gm) || []).length < 2)
+          (draft.match(/^[^\S\n]*[-–—]\s+\S/gm) || []).length < 2)
         return '대화 예시에 서로 다른 두 사람이 주고받는 대사를 포함하세요.';
       const customer = '(?:고객|사용자|구매자|이용자|손님)(?:님)?';
       const reciprocal = new RegExp(customer+'[이가은는도].{0,30}'+proof[1]+'[을를]\\s*요청').test(request);
@@ -2610,8 +2610,8 @@ function reviewIssue(context, draft) {
   }
   if (
     !/코드|JSON|검토\s*상태|로그|디버그/i.test(request) &&
-    /^\s*status\s*:\s*(?:PASS|UNVERIFIED|ISSUES|FAIL|BLOCKED)\b/im.test(draft) &&
-    /^\s*(?:evidence|reply|note)\s*:/im.test(draft)
+    /^[^\S\n]*status\s*:\s*(?:PASS|UNVERIFIED|ISSUES|FAIL|BLOCKED)\b/im.test(draft) &&
+    /^[^\S\n]*(?:evidence|reply|note)\s*:/im.test(draft)
   )
     return '내부 검토 상태와 근거 필드를 제거하고 결과 본문만 남기세요.';
   if (
@@ -2634,7 +2634,7 @@ function reviewIssue(context, draft) {
     /(?:직원|상담원|담당자)[이가은는].{0,40}사과.{0,40}요청/.test(request) &&
     /대화|대본|문답/.test(request) &&
     !/고객[이가은는].{0,30}사과/.test(request) &&
-    /^\s*[* -]*고객(?:님)?[* ]*[:：].*(?:죄송|사과드).{0,70}(?:주세|주실|부탁)/m.test(draft)
+    /^[^\S\n]*[* -]*고객(?:님)?[* ]*[:：].*(?:죄송|사과드).{0,70}(?:주세|주실|부탁)/m.test(draft)
   )
     return '대화의 역할이 바뀌었어요. 요청에 지정한 화자가 사과하고 필요한 내용을 요청해야 해요.';
   if (context.preservedBody && draft !== context.preservedBody)
@@ -2662,7 +2662,7 @@ function reviewIssue(context, draft) {
     Office.intervalIssue(context, draft) ||
     Office.comparisons(draft, context.source).find((r) => r.issue)?.issue;
   if (mismatch) return mismatch;
-  if (/^\s*(?:L|R|layout)\d+\s*[:|]/m.test(draft) && !/^\s*(?:L|R|layout)\d+\s*[:|]/m.test(context.goal))
+  if (/^[^\S\n]*(?:L|R|layout)\d+\s*[:|]/m.test(draft) && !/^[^\S\n]*(?:L|R|layout)\d+\s*[:|]/m.test(context.goal))
     return '검토 행 ID를 본문에서 빼세요.';
   const timing = scriptTiming(context, draft);
   if (
@@ -2827,7 +2827,7 @@ function reviewIssue(context, draft) {
   const digits = sources.replace(/(?<=\d)[-. )]+(?=\d)/g, '');
   const contacts = draft.match(/\b0\d{1,2}[- ]\d{3,4}[- ]\d{4}\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) || [];
   if (contacts.some((c) => !sources.includes(c) && (c.includes('@') || !digits.includes(c.replace(/\D/g, ''))))) return '근거 자료에 없는 연락처를 제거하세요.';
-  if (/^\s*(?:통과|보완|확인|PASS|FIX|CHECK)\s*$/im.test(draft)) return '본문에 판정 문구를 섞지 마세요.';
+  if (/^[^\S\n]*(?:통과|보완|확인|PASS|FIX|CHECK)\s*$/im.test(draft)) return '본문에 판정 문구를 섞지 마세요.';
   return '';
 }
 

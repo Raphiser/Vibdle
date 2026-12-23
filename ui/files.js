@@ -322,6 +322,7 @@ function renderFiles() {
         );
         renderFiles();
         renderControls();
+        $('prompt').focus();
       },
       'X'
     );
@@ -341,6 +342,7 @@ function renderFiles() {
         persistDrafts();
         renderFiles();
         renderControls();
+        $('prompt').focus();
       },
       'X'
     );
@@ -351,6 +353,11 @@ function renderFiles() {
     );
     list.append(tag);
   }
+  const size = encoder.encode(documentText(files) || '').length;
+  if (size > maxPromptBytes)
+    list.append(
+      element('p', '한 번에 보낼 수 있는 양을 넘었어요 (' + Math.ceil(size / 1024) + 'KB / 64KB). 파일 이름을 눌러 필요한 부분만 남겨 주세요.', 'attachment-over')
+    );
   if (fileBusy) list.append(element('span', '기기에서 파일을 읽고 있어요…'));
 }
 

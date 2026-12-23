@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { launch } = require('./launch.cjs');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vibdle-recovery-'));
 const notice = '행사는 7월 21일 오후 3시에 시작합니다. 참석자는 10분 전에 도착해 주세요.';
@@ -44,9 +45,10 @@ const server = http.createServer(async (req, res) => {
   const child = spawn('dist/vibdle-local', ['local', 'ui'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   let browser;
   try {
-    const url = (await once(child.stdout, 'data'))[0].toString().trim();
+    const { url, cookie } = await launch((await once(child.stdout, 'data'))[0]);
     browser = await chromium.launch({ channel: process.env.VIBDLE_TEST_BROWSER || 'chrome' });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'ko-KR', permissions: ['clipboard-read', 'clipboard-write'] });
+    await context.addCookies([cookie]);
     const page = await context.newPage(), errors = [];
     page.setDefaultTimeout(8000);
     page.on('pageerror', e => errors.push(e.message));
@@ -100,6 +102,23 @@ const server = http.createServer(async (req, res) => {
     await page.waitForFunction(() => connectionState() === 'ready' && activeChat()?.entries.length === 2);
     assert.equal(await page.evaluate(() => Turns.history(activeChat().entries).length), 2);
     console.log('PASS a stopped partial answer is explained and can be kept on request');
+
+    await fresh(0);
+    await page.evaluate(() => selectMode('agents'));
+    await start('빠른 작업\n느린 작업');
+    await page.waitForFunction(() => operation?.entry.results?.[0]?.reply);
+    await button('중단').click();
+    await idle();
+    assert.match(await answer.innerText(), /먼저 끝난 작업 1개의 결과/);
+    assert(await answer.getByText(notice).isVisible());
+    const exported = page.waitForEvent('download');
+    page.once('dialog', d => d.accept());
+    await page.evaluate(() => exportConversation());
+    assert.match(fs.readFileSync(await (await exported).path(), 'utf8'), /\*\*빠른 작업\*\*[\s\S]*10분 전에 도착/);
+    await page.reload();
+    await page.waitForFunction(() => connectionState() === 'ready' && activeChat()?.entries.length === 1);
+    assert(await answer.getByText(notice).isVisible());
+    console.log('PASS a stopped batch keeps the tasks that had finished');
 
     await fresh(3);
     mock.code = 401;

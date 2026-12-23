@@ -57,6 +57,9 @@ struct Chat {
 struct Record {
     version: u64,
     chat: Chat,
+    // Unix milliseconds of the last save. Absent in records from older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    updated: Option<u64>,
 }
 
 #[derive(Default, Deserialize, Serialize)]
@@ -308,8 +311,19 @@ impl Archive {
                     self.active_id = Some(chat.id.clone());
                 }
                 let version = version.checked_add(1).ok_or_else(stale)?;
-                self.chats.insert(0, Record { version, chat });
-                Ok(json!({"version":version}))
+                let updated = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .map(|t| t.as_millis() as u64);
+                self.chats.insert(
+                    0,
+                    Record {
+                        version,
+                        chat,
+                        updated,
+                    },
+                );
+                Ok(json!({"version":version,"updated":updated}))
             }
             Change::Delete { id, version } => {
                 let i = self
@@ -415,7 +429,7 @@ fn view(path: &Path, scope: Scope, query: Option<Change>) -> Result<Value> {
                 if active.as_ref() == Some(&r.chat.id) {
                     json!(r)
                 } else {
-                    json!({"version":r.version,"chat":{"id":r.chat.id,"title":r.chat.title,"deferred":true}})
+                    json!({"version":r.version,"updated":r.updated,"chat":{"id":r.chat.id,"title":r.chat.title,"deferred":true}})
                 }
             }).collect();
             Ok(json!({"activeId":active,"chats":chats,"recovery":archive.recovery}))
@@ -669,6 +683,7 @@ impl Terminal {
         if self.active.is_none() {
             let id = getrandom::u64().map_err(|_| WRITE)?;
             self.active = Some(Record {
+                updated: None,
                 version: 0,
                 chat: Chat {
                     id: format!("cli-{id:x}"),

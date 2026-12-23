@@ -3007,9 +3007,12 @@ fn conversation_archive_survives_restart_and_keeps_chats_and_profiles_separate()
     drop(ui);
     let ui = start("local");
     let other = start("local");
+    let saved = ui.get(work).json();
+    let updated = &saved["chats"][0]["updated"];
+    assert!(updated.as_u64().is_some_and(|ms| ms > 1_700_000_000_000));
     assert_eq!(
-        ui.get(work).json(),
-        json!({"activeId":"first","chats":[{"version":1,"chat":first["chat"]}]})
+        saved,
+        json!({"activeId":"first","chats":[{"version":1,"updated":updated,"chat":first["chat"]}]})
     );
     assert_eq!(ui.get(personal).json()["chats"][0]["chat"], private["chat"]);
     #[cfg(feature = "cloud")]

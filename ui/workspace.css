@@ -187,7 +187,7 @@
   max-height: 50vh;
 }
 .preview-text:focus-visible {
-  outline: 2px solid var(--accent-line);
+  outline: 2px solid var(--focus);
 }
 #content .library .ext-bar button:first-child {
   flex: 1;
@@ -210,7 +210,7 @@
   cursor: pointer;
 }
 #content .highlight {
-  outline: 2px solid var(--accent-line);
+  outline: 2px solid var(--focus);
   outline-offset: -2px;
   background: var(--accent-tint);
 }
@@ -668,7 +668,7 @@
   font-size: 13px;
 }
 .artifact-head > strong {
-  color: var(--accent);
+  color: var(--accent-text);
   white-space: nowrap;
 }
 .artifact-head button,
