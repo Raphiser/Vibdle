@@ -1791,3 +1791,10 @@ test('맛이 재료와 함께 조화를 이룬다는 진술도 원자료와 대�
   assert.ok(!Grounding.issue({goal},sentence.replace('조화를 이룹니다','조화를 이루지 않습니다')));
   assert.ok(!Grounding.issue({goal:goal+' 페어링을 추천해 줘.'},sentence));
 });
+
+test('‘8일부터’를 날짜로 읽고 ‘3일부’는 읽지 않는다', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../ui/office.js'), 'utf8');
+  const pattern = eval(source.match(/const dayOfMonth = (\/.+\/g);/)[1]);
+  assert.deepEqual('8일부터 10일까지'.match(pattern), ['8일', '10일']);
+  assert.equal('3일부 신문'.match(pattern), null);
+});

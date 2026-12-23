@@ -8,6 +8,90 @@ let fileBusy = false;
 const fileLimit = 16 * 1024 * 1024;
 const xmlItems = (root, name) => Array.from(root.getElementsByTagNameNS('*', name));
 
+// Word keeps tabs, line breaks, cells and text boxes as elements, and stores
+// each text box twice: once for current versions and once as a fallback.
+function wordLines(root, push) {
+  const skip = new Set(['pPr', 'rPr', 'tblPr', 'trPr', 'tcPr', 'sectPr', 'del', 'moveFrom', 'instrText', 'delText']);
+  const value = (node, name) =>
+    Number(Array.from(xmlItems(node, name)[0]?.attributes || []).find((a) => a.localName === 'val')?.value) || 0;
+  const kids = (node) => {
+    if (node.localName !== 'AlternateContent') return Array.from(node.children);
+    const pick = Array.from(node.children);
+    return [pick.find((n) => n.localName === 'Choice') || pick[0]].filter(Boolean);
+  };
+  function inline(node, boxes) {
+    if (skip.has(node.localName)) return '';
+    if (node.localName === 't') return node.textContent;
+    if (node.localName === 'tab') return '\t';
+    if (node.localName === 'br' || node.localName === 'cr') return '\n';
+    if (node.localName === 'noBreakHyphen') return '-';
+    if (node.localName === 'txbxContent') return boxes.push(node) && '';
+    return kids(node).map((child) => inline(child, boxes)).join('');
+  }
+  function block(node, add) {
+    if (skip.has(node.localName)) return;
+    if (node.localName === 'p') {
+      const boxes = [];
+      const line = inline(node, boxes);
+      if (line.trim()) add(line);
+      for (const box of boxes) block(box, add);
+    } else if (node.localName === 'tr') {
+      const cells = Array(value(node, 'gridBefore')).fill('');
+      const cell = (child) => {
+        if (child.localName !== 'tc') return kids(child).forEach(cell);
+        const lines = [];
+        kids(child).forEach((part) => block(part, (s) => lines.push(s)));
+        const props = Array.from(child.children).find((n) => n.localName === 'tcPr');
+        cells.push(lines.join(' ').replace(/\s+/g, ' ').trim(), ...Array(Math.min(64, Math.max(0, (props ? value(props, 'gridSpan') : 0) - 1))).fill(''));
+      };
+      kids(node).filter((child) => !skip.has(child.localName)).forEach(cell);
+      if (cells.some(Boolean)) add(cells.join('\t'));
+    } else kids(node).forEach((child) => block(child, add));
+  }
+  block(root, push);
+}
+
+// Excel stores a date as a day count. Only the cell format says it is a date.
+function cellFormats(doc) {
+  const custom = new Map(xmlItems(doc, 'numFmt').map((n) => [Number(n.getAttribute('numFmtId')), n.getAttribute('formatCode') || '']));
+  return xmlItems(xmlItems(doc, 'cellXfs')[0] || doc.createElement('none'), 'xf').map((xf) => {
+    const id = Number(xf.getAttribute('numFmtId'));
+    if (id === 22) return { date: true, time: true };
+    if ((id >= 14 && id <= 17) || (id >= 27 && id <= 31) || (id >= 34 && id <= 36) || (id >= 50 && id <= 58)) return { date: true };
+    if ((id >= 18 && id <= 21) || id === 32 || id === 33) return { time: true };
+    if (id >= 45 && id <= 47) return { time: true, total: id === 46 };
+    if (id === 9 || id === 10) return { percent: true, digits: id === 10 ? 2 : 0 };
+    const code = (custom.get(id) || '').replace(/"[^"]*"|\\.|_./g, '').split(';')[0];
+    const total = /\[(?:h+|m+|s+)\]/i.test(code);
+    const plain = code.replace(/\[[^\]]*\]/g, '');
+    if (/general|표준/i.test(plain)) return {};
+    const time = total || /[hs]/i.test(plain);
+    const date = /[yd]/i.test(plain) || (!time && /m/i.test(plain));
+    if (date || time) return { date, time, total };
+    return plain.includes('%') ? { percent: true, digits: plain.match(/\.([0#?]+)/)?.[1].length || 0 } : {};
+  });
+}
+
+function cellNumber(raw, format, from1904) {
+  const n = Number(raw);
+  if (!raw?.trim() || !Number.isFinite(n) || !format) return raw;
+  if (format.percent) {
+    const value = Number((n * 100).toFixed(8));
+    return value.toFixed(Math.max(Math.min(format.digits, 8), String(value).split('.')[1]?.length || 0)) + '%';
+  }
+  if ((!format.date && !format.time) || n < 0 || n > 2958465) return raw;
+  const pad = (v) => String(v).padStart(2, '0');
+  const seconds = Math.round(n * 86400);
+  const rest = seconds % 86400, days = (seconds - rest) / 86400;
+  const clock = (hours) => pad(hours) + ':' + pad(Math.floor(rest / 60) % 60) + (rest % 60 ? ':' + pad(rest % 60) : '');
+  if (!format.date || (!days && !from1904)) {
+    return format.time ? clock(Math.floor(rest / 3600) + (format.total ? days * 24 : 0)) : raw;
+  }
+  // The 1900 calendar counts a February 29 that never existed.
+  const day = new Date(Date.UTC(1899, 11, 30 + days + (from1904 ? 1462 : days < 60 ? 1 : 0))).toISOString().slice(0, 10);
+  return format.time ? day + ' ' + clock(Math.floor(rest / 3600)) : day;
+}
+
 async function officeText(bytes, word) {
   // Read selected Office XML parts only. No macros, remote relationships or
   // filesystem paths. Enforce the uncompressed budget on the actual stream.
@@ -63,22 +147,20 @@ async function officeText(bytes, word) {
     lines.push(s);
   };
   if (word) {
-    const doc = await xml('word/document.xml');
-    for (const p of xmlItems(doc, 'p')) {
-      const line = xmlItems(p, 't')
-        .map((t) => t.textContent)
-        .join('');
-      if (line.trim()) push(line);
-    }
+    wordLines((await xml('word/document.xml')).documentElement, push);
   } else {
+    // Skip the pronunciation guide stored beside a string.
+    const cellText = (node) => xmlItems(node, 't').filter((t) => t.parentNode.localName !== 'rPh').map((t) => t.textContent).join('');
     const workbook = await xml('xl/workbook.xml');
     const rels = await xml('xl/_rels/workbook.xml.rels');
     const targets = new Map(
       xmlItems(rels, 'Relationship').map((r) => [r.getAttribute('Id'), r.getAttribute('Target')])
     );
     const shared = parts.has('xl/sharedStrings.xml')
-      ? xmlItems(await xml('xl/sharedStrings.xml'), 'si').map((node) => node.textContent)
+      ? xmlItems(await xml('xl/sharedStrings.xml'), 'si').map(cellText)
       : [];
+    const formats = parts.has('xl/styles.xml') ? cellFormats(await xml('xl/styles.xml')) : [];
+    const from1904 = ['1', 'true'].includes(xmlItems(workbook, 'workbookPr')[0]?.getAttribute('date1904'));
     for (const sheet of xmlItems(workbook, 'sheet')) {
       if (['hidden', 'veryHidden'].includes(sheet.getAttribute('state'))) continue;
       const target = targets.get(sheet.getAttribute('r:id'));
@@ -108,8 +190,9 @@ async function officeText(bytes, word) {
             type === 's'
               ? shared[Number(v)]
               : type === 'inlineStr'
-                ? cell.textContent
-                : v || (xmlItems(cell, 'f').length ? '[계산 결과 없음]' : '');
+                ? cellText(cell)
+                : (type === 'b' && v ? (v === '1' ? 'TRUE' : 'FALSE')
+                  : !type || type === 'n' ? cellNumber(v, formats[Number(cell.getAttribute('s'))], from1904) : v) || (xmlItems(cell, 'f').length ? '[계산 결과 없음]' : '');
           rowSize += (val || '').length;
           if (rowSize > 300000) throw Error('한 행이 너무 길어요.');
           cells[column ? column - 1 : cells.length] = (val || '').replace(/[\n\t]/g, ' ');
@@ -134,7 +217,7 @@ async function pdfText(bytes) {
     const doc = await task.promise;
     if (doc.numPages > 150) throw Error('PDF를 150쪽 이내로 나눠 주세요.');
     const pages = [];
-    let size = 0;
+    let size = 0, drawn = false;
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i);
       const content = await page.getTextContent();
@@ -144,11 +227,17 @@ async function pdfText(bytes) {
         .replace(/[\x00-\x09\x0b-\x1f]+/g, ' ')
         .replace(/ +/g, ' ')
         .trim();
+      if (!line && !drawn) {
+        const { fnArray } = await page.getOperatorList();
+        drawn = fnArray.some((op) => [pdf.OPS.showText, pdf.OPS.showSpacedText, pdf.OPS.nextLineShowText].includes(op));
+      }
       page.cleanup();
       size += line.length;
       if (size > 300000) throw Error('PDF가 길어요. 필요한 쪽만 선택해 주세요.');
       if (line) pages.push('[' + i + '쪽]\n' + line);
     }
+    if (!pages.length && drawn)
+      throw Error('이 PDF의 글꼴 정보로는 글자를 읽을 수 없어요. 원본 문서를 DOCX로 저장하거나, 글자를 복사해 입력창에 붙여 넣으세요.');
     if (!pages.length) throw Error('읽을 수 있는 글자가 없어요. 스캔 문서는 이미지로 첨부하세요.');
     return pages.join('\n\n');
   } finally {
@@ -178,7 +267,7 @@ async function encodeImage(file) {
 }
 
 async function readAttachment(file) {
-  const name = file.name.replace(/[\r\n]/g, ' ').slice(0, 150);
+  const name = file.name.normalize('NFC').replace(/[\r\n]/g, ' ').slice(0, 150);
   if (!file.size || file.size > fileLimit) throw Error('빈 파일이거나 16MB를 넘었어요.');
   const ext = name.split('.').pop().toLowerCase();
   if (['png', 'webp', 'jpeg', 'jpg'].includes(ext)) return { name, image: await encodeImage(file) };
@@ -187,12 +276,18 @@ async function readAttachment(file) {
   if (ext === 'pdf') text = await pdfText(data);
   else if (ext === 'xlsx' || ext === 'docx') text = await officeText(data, ext === 'docx');
   else if (['txt', 'md', 'csv', 'tsv', 'json'].includes(ext)) {
+    // Excel's "Unicode text" export starts with this mark.
+    const mark = new Uint8Array(data.slice(0, 2)).join();
     try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(data);
+      text = new TextDecoder({ '255,254': 'utf-16le', '254,255': 'utf-16be' }[mark] || 'utf-8', { fatal: true }).decode(data);
     } catch {
       text = new TextDecoder('euc-kr', { fatal: true }).decode(data);
     }
-  } else throw Error('PDF, DOCX, XLSX, CSV, TXT, MD, TSV, JSON, JPG, PNG, WebP 파일을 선택하세요.');
+  } else if (ext === 'hwp' || ext === 'hwpx') throw Error('한글 문서는 바로 읽을 수 없어요. 한글에서 DOCX나 PDF로 저장한 뒤 첨부하세요.');
+  else if (ext === 'doc' || ext === 'xls') throw Error('이전 형식의 문서예요. ' + (ext === 'doc' ? 'DOCX' : 'XLSX') + '로 저장한 뒤 첨부하세요.');
+  else throw Error('PDF, DOCX, XLSX, CSV, TXT, MD, TSV, JSON, JPG, PNG, WebP 파일을 선택하세요.');
+  // macOS can hand over Hangul as separate letters, which never match typed words.
+  text = text.normalize('NFC');
   if (!text.trim() || text.includes('\0')) throw Error('읽을 수 있는 텍스트가 없어요.');
   if (text.length > 300000) throw Error('내용이 너무 길어요. 필요한 부분만 첨부해 주세요.');
   return { name, text, ext };

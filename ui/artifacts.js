@@ -246,7 +246,7 @@ async function materialize(chat, entry, base, choice, revision) {
     op?.entry === entry &&
     model === entry.model &&
     !op.stopping &&
-    status.keyRevision === revision &&
+    status?.keyRevision === revision &&
     activeChat() === chat
   ) {
     entry.progress = '요청과 결과를 대조하고 있어요';
@@ -261,11 +261,10 @@ async function materialize(chat, entry, base, choice, revision) {
     }
   }
   if (
-    op?.stopping ||
-    op?.controller.signal.aborted ||
+    (!op?.stopping && op?.controller.signal.aborted) ||
     op !== operation ||
     entry !== chat.entries.at(-1) ||
-    status.keyRevision !== revision
+    status?.keyRevision !== revision
   ) {
     delete entry.next;
     return;
@@ -414,7 +413,17 @@ function rankConflict(ctx, draft, rows = rankFacts(ctx)) {
   const names = new Map(rows.map(row => [row.name,row]));
   const mismatch = name => name + '의 순위가 원래 수량과 맞지 않아요. 동률인 항목과 정렬 방향을 확인하세요.';
   let rankColumn;
-  for (const line of draft.replace(/[*_]/g,'').split(/\r?\n/)) {
+  for (const raw of draft.replace(/[*_]/g,'').split(/\r?\n/)) {
+    // "1등 배", "1위는 배" and "배(10개)" state the same pairs.
+    const line = raw.replace(/(\d+)\s*등(?=[\s은는:：.,]|$)/g,'$1위').replace(/(\d+\s*위)[은는](?=\s)/g,'$1')
+      .replace(/[(（]\s*(\d+\s*(?:개|건|점))\s*[)）]/g,' $1');
+    if (/[>＞]/.test(line) && !/[|]/.test(line)) {
+      const chain = line.split(/[>＞]/).map(part => rows.filter(row => part.includes(row.name)));
+      if (chain.length > 1 && chain.every(found => found.length === 1)) {
+        const at = chain.findIndex(([row],i) => i && row.position < chain[i-1][0].position);
+        if (at > 0) return mismatch(chain[at][0].name);
+      }
+    }
     if (/^\s*\|/.test(line)) {
       const cells = line.split('|').map(s=>s.trim());
       if (rankColumn === undefined) {
@@ -441,7 +450,7 @@ function rankConflict(ctx, draft, rows = rankFacts(ctx)) {
       start = rank.index + rank[0].length;
       const subject = before || line.slice(start).trim().replace(/^[:：]\s*/,'');
       const group = subject.split(/[,·]|(?:와|과|\s+및)\s+(?=[가-힣A-Za-z])/).map(s=>{
-        const word = s.trim().replace(/[\s:：-]*(?:각각\s*)?\d+\s*(개|건|점)(?:으로|로)?$/,'').trim();
+        const word = s.trim().replace(/[\s:：-]*(?:각각\s*)?\d+\s*(개|건|점)(?:으로|로|입니다|이다|이에요|예요)?[.。]?$/,'').trim();
         return names.get(word) || names.get(word.replace(/[은는이가]$/,''));
       });
       if (group.some(r=>!r)) continue;
@@ -625,7 +634,18 @@ function editorialFooter(request, text) {
     if (/확인\s*기준|Verification/.test(m[0]) &&
         (!/그림책|동화|시나리오/.test(request) || !/장면|scene/i.test(body) || !/원문|사용자/.test(note))) continue;
     if (/기준\s*요약/.test(m[0]) && !/검토\s*근거/.test(note)) continue;
-    if (body && /원문|사용자|요청|반영|조건|충족|일치|제시됨|근거|유지|추가\s*정보|가상\s*예시/.test(note)) return body;
+    // Only the model's own review of the request may be cut. A section with
+    // the same name in a report or a notice has findings or further content.
+    const rest = text.slice(m.index + m[0].length).trim();
+    const evaluates = /원문|사용자|요청|반영|조건|충족|일치|제시됨|근거|유지|추가\s*정보|가상\s*예시/;
+    if (!body || !evaluates.test(note)) continue;
+    const divided = /\n\s*(?:[-*_]{3,}|(?:안내문|초안|본문)\s*끝[.]?)\s*$/.test(text.slice(0,m.index));
+    if (/^[ \t]*\|/m.test(rest)) continue;
+    const titled = /^[ \t]*(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*[ \t]*$)/m.test(rest);
+    const about = titled ? /원문|사용자|요청/ : evaluates;
+    if ((titled && !divided) || rest.split(/\n\s*\n/).some(block => !about.test(block))) continue;
+    if (/검토\s*(?:결과|내역)|수정\s*내역/.test(m[0]) && !divided && !/원문|사용자|요청(?:하신|한|\s*(?:사항|조건|내용))/.test(note)) continue;
+    return body;
   }
 }
 
@@ -1025,7 +1045,8 @@ function recoverDocument(ctx, draft, edited = false) {
     }
     if (alt && !/추가|삽입|편집|합성|변경/.test(goal) &&
         /(?:추가한|추가된|덧그린|삽입한|추가했|추가하여|추가해)/.test(text)) return alt[1] + ' ' + alt[2] + '입니다.';
-    if (/계량표/.test(goal)) {
+    const whole = Grounding.wholeDocument(goal);
+    if (!whole && /계량표/.test(goal)) {
       const table = Grounding.quantities(ctx)?.measuredTable;
       if (table && (!tableEvidence(text) || Grounding.quantityIssue(ctx, text))) return table;
     }
@@ -1045,10 +1066,15 @@ function recoverDocument(ctx, draft, edited = false) {
     const times = conflictingTimes(goal);
     if (times && !/\d+\s*시/.test(text) && /확인|문의/.test(text) && !/한\s*문장|줄|제목만/.test(goal)) {
       const detail = times.map(({ name, hour }) => name + '에는 ' + hour + '시').join(', ') + '로 안내되어 있습니다.';
-      text = detail + '\n' + text;
+      // Keep the subject and the greeting above the added fact.
+      const rows = text.split('\n');
+      let at = 0;
+      while (at < rows.length - 1 && (!rows[at].trim() || /^\s*[*#]*\s*(?:제목|받는\s*(?:사람|분)|수신)\s*[*]*\s*[:：]|안녕하(?:세요|십니까)[.!]?\s*$|(?:님|귀하|담당자)(?:께|에게)?[,.]?\s*$/.test(rows[at]))) at++;
+      rows.splice(at,0,detail);
+      text = rows.join('\n');
     }
-    if (!tableEvidence(text)) text = unassignedSchedule(goal) || weekdayTable(goal) || text;
-    if (/진행표|시간표|일정표/.test(goal)) {
+    if (!whole && !tableEvidence(text)) text = unassignedSchedule(goal) || weekdayTable(goal) || text;
+    if (!whole && /진행표|시간표|일정표/.test(goal)) {
       const existing = tableEvidence(text) || /^\s*\|/m.test(text);
       const selections = [...(ctx.choices || []), ...(ctx.decisions || []).map(d => d.label)];
       const formattingOnly = label => {
@@ -1064,31 +1090,32 @@ function recoverDocument(ctx, draft, edited = false) {
       }
     }
     const signs = routeSigns(ctx);
-    if (signs && (TaskEngine.problems(rules, text).length || routeMismatch(signs, text))) return signs;
+    if (!whole && signs && (TaskEngine.problems(rules, text).length || routeMismatch(signs, text))) return signs;
     text = balancedLesson(ctx, text) || text;
     const role = /(?:^|\s)([가-힣]{2,16})[이가]\s+(?:나오는|등장하는)\s+(?:그림책|동화|이야기)/.exec(goal);
     const hero = /주인공\s*이름(?:은|이)\s*([가-힣]{1,16}?)(?:이야|야|입니다)[.! ]*$/.exec(goal);
-    if (role && hero && !text.includes(role[1]) && !/여러|대신|제외|숨겨|추측|두\s*명/.test(goal)) {
+    // "친구들" names a group, so it cannot precede one character's name.
+    if (role && !/들$/.test(role[1]) && hero && !text.includes(role[1]) && !/여러|대신|제외|숨겨|추측|두\s*명/.test(goal)) {
       const mention = new RegExp('(^|\\s)(' + hero[1] + ')(?=[이가은는을를의와과\\s.,])', 'm');
       text = text.replace(mention, '$1' + role[1] + ' $2');
     }
     const at = TaskEngine.arrival(ctx);
     const asTable = wantsTable(ctx);
-    if (at && asTable && (!tableEvidence(text) || TaskEngine.timeIssue(ctx, text)))
+    if (!whole && at && asTable && (!tableEvidence(text) || TaskEngine.timeIssue(ctx, text)))
       return ['| 출발 시각 | 이동 시간 | 도착 시각 |','|---|---|---|',
         '| ' + at.departure + ' | ' + at.duration + '분 | ' + (at.tomorrow ? '다음 날 ' : '당일 ') + at.display + ' |'].join('\n');
-    if (at && TaskEngine.timeIssue(ctx, text) && !/표로|풀이|계산식|초|며칠/.test(goal)) {
+    if (!whole && at && TaskEngine.timeIssue(ctx, text) && !/표로|풀이|계산식|초|며칠/.test(goal)) {
       const timing = /(?:시각|시간|결과|답)만|한\s*(?:줄|문장)|\d+\s*글자/.test(goal) ? '' :
         '출발 ' + at.departure + ' · 이동 ' + at.duration + '분\n';
       return timing + '도착 시각은 ' + (at.tomorrow ? '다음 날 ' : '당일 ') + at.display + '입니다.';
     }
-    if (/순서/.test(goal) && /한\s*줄/.test(goal) && !/설명|이유|예시/.test(goal)) {
+    if (!whole && /순서/.test(goal) && /한\s*줄/.test(goal) && !/설명|이유|예시/.test(goal)) {
       const chain = orderedChain(goal);
       if (chain) return chain;
     }
     const rank = rankFacts(ctx);
     const copied = goal.match(/^([^\n.!?]{8,180}줘[.!])/)?.[1];
-    if (rank && plainRanking(goal,text,rank) &&
+    if (!whole && rank && plainRanking(goal,text,rank) &&
         (asTable || /^\s*\d+[.)]\s+/m.test(text) || Office.rankIssue(ctx, text) || rankConflict(ctx,text,rank) ||
          Grounding.quantityIssue(ctx, text) || (copied && text.trimStart().startsWith(copied))))
       return rankedCounts(rank,asTable);

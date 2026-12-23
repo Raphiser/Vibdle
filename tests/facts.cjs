@@ -184,7 +184,7 @@ test('그림책은 반복 설정과 본문 언어를 유지하고 검토 메모�
   const c = { goal: '밤마다 초롱을 켜는 사슴과 다람쥐가 나오는 그림책을 써 줘.' };
   const ok = 'Scene 1: 매일 밤 사슴이 초롱을 켜면 다람쥐가 찾아왔어요.';
   const mixed = '1. A deer holds a lantern.\n' + ok;
-  assert.match(storyUI.selectedEditIssue(c, '오늘 밤 사슴이 초롱을 켰어요.'), /반복/);
+  assert.match(storyUI.reviewDoubt(c, '오늘 밤 사슴이 초롱을 켰어요.'), /밤마다/);
   assert.match(storyUI.selectedEditIssue({...c,choices:['edit scene one']}, mixed), /한국어/);
   assert.match(storyUI.selectedEditIssue(c, ok + '\n이 장면들은 조건 충족을 위해 작성되었다.'), /편집/);
   assert.ok(!storyUI.selectedEditIssue(c, ok + '\n“Can you see the light?”'));
@@ -326,9 +326,10 @@ test('읽는 때는 이야기의 반복 설정이 아니다', async () => {
   const lantern = '밤마다 초롱을 켜는 사슴 동화를 써 줘.';
   await saves(lantern, '사슴: 초롱을 켜는 주인공\n다람쥐: 친구', ['등장인물 목록만 정리해 줘.']);
   await saves(lantern, '해가 지면 사슴은 초롱을 켰어요.');
-  blocks(lantern, '오늘 밤 사슴이 초롱을 켰어요.', /반복/);
-  blocks(lantern, '오늘 밤 사슴이 초롱을 켰어요.', /반복/, ['사슴의 이름은 두리로 해 줘.']);
-  blocks('밤마다 아이에게 책을 읽어 주는 곰이 나오는 그림책을 써 줘.', '곰이 오늘 책을 읽었어요.', /반복/);
+  // Only a doubt for the reviewer, never a reason to refuse the file.
+  for (const [goal, draft, edits] of [[lantern, '오늘 밤 사슴이 초롱을 켰어요.'], [lantern, '오늘 밤 사슴이 초롱을 켰어요.', ['사슴의 이름은 두리로 해 줘.']],
+    ['밤마다 아이에게 책을 읽어 주는 곰이 나오는 그림책을 써 줘.', '곰이 오늘 책을 읽었어요.']])
+    assert.match(storyUI.reviewDoubt(live(goal, edits), draft), /밤마다/);
 });
 
 test('편집 버튼의 이름을 제목 문구로 강제하지 않는다', () => {
@@ -391,7 +392,7 @@ test('구체적인 손상 상태는 파손 사실로 인정한다', async () => 
   const talk = text => '고객: ' + text + '\n상담원: 죄송합니다. 사진을 보내 주세요.';
   for (const text of ['받은 상자에 문제가 있어요. 모서리가 찌그러졌고 화면에 금이 갔어요.', '컵에 금이 간 문제가 있어요.', '컵에 문제가 있어요. 손잡이가 떨어져 나갔어요.'])
     await saves(goal, talk(text));
-  for (const text of ['받은 상품에 문제가 있어요.', '안녕하세요. 상품에 문제가 있어요. 지금 교환하고 싶어요.']) blocks(goal, talk(text), /파손/);
+  for (const text of ['받은 상품에 문제가 있어요.', '안녕하세요. 상품에 문제가 있어요. 지금 교환하고 싶어요.']) assert.match(storyUI.reviewDoubt(live(goal), talk(text)), /파손/);
 });
 
 test('처음에 모른다고 한 항목도 직접 정정하면 미상 표시를 요구하지 않는다', async () => {

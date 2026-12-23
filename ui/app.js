@@ -242,6 +242,8 @@ function connectionConflict() {
   renderControls();
 }
 let statusError = '';
+// The connection revision whose key the provider refused.
+let rejectedKey;
 let catalog = [];
 let catalogLoading = false;
 let catalogRevision = 0;
@@ -489,7 +491,18 @@ function resultDetails(container, entry, item, index) {
   if (item.languageAction === 'filtered')
     container.append(element('p', '답변 언어 설정에 따라 일부 표현을 [filtered]로 가렸습니다.', 'language-warning'));
   if (item.languageAction === 'corrected') container.append(element('div', '답변 언어 자동 교정 1회', 'token-usage'));
-  if (item.partialError) container.append(element('p', item.partialError, 'inline-error'));
+  if (item.partialError) {
+    const stopped = item.responseStatus === 'cancelled';
+    container.append(element('p', item.partialError, stopped ? 'stopped-note' : 'inline-error'));
+    if (stopped && index === undefined && item.reply && !operation) {
+      const note = element('div', undefined, 'stopped-note');
+      note.append(
+        element('span', '중단한 답변은 다음 질문에 포함하지 않아요.'),
+        localButton('이 내용으로 이어가기', () => keepStopped(entry), 'ArrowRight')
+      );
+      container.append(note);
+    }
+  }
   if (!item.truncated || item.continuing) return;
   const info = element('div', undefined, 'cutoff');
   info.append(
@@ -510,6 +523,17 @@ function resultDetails(container, entry, item, index) {
   buttons.append(adjust, more);
   info.append(buttons);
   container.append(info);
+}
+
+// The person decided that the part they received is enough to build on.
+function keepStopped(entry) {
+  if (operation || !activeChat()?.entries.includes(entry)) return;
+  delete entry.partialError;
+  entry.kept = true;
+  entry.responseStatus = 'complete';
+  void saveSessions(activeChat());
+  renderScreen('keep');
+  $('prompt').focus();
 }
 
 async function readChat(body, stream, onFrame, kind = 'chat') {
@@ -696,6 +720,8 @@ function apiError(message) {
   return new Error(message);
 }
 
+const engineGone =
+  'Vibdle이 종료되어 보내지 못했어요. 다시 실행하면 새 탭이 열려요. 이 탭의 글은 옮겨지지 않으니 먼저 복사하세요.';
 async function request(path, body) {
   if (!live || !token || token === '__VIBDLE_TOKEN__') throw apiError('Vibdle 엔진에서 워크스페이스를 열어주세요.');
   if (cloudConnectionPending() && ['models', 'chat', 'agents', 'probe', 'diagnose'].includes(path))
@@ -714,9 +740,7 @@ async function request(path, body) {
   try {
     response = await fetch('/api/' + path, options);
   } catch {
-    throw Object.assign(apiError('Vibdle 실행 창을 확인하고 다시 연결해 주세요.'), {
-      engineOffline: !options.signal?.aborted,
-    });
+    throw Object.assign(apiError(engineGone), { engineOffline: !options.signal?.aborted });
   }
   const data = await response.json().catch(() => null);
   if (response.status === 409 && ['chat', 'servers', 'agents', 'harness', 'probe', 'diagnose'].includes(path))
@@ -1032,7 +1056,7 @@ function entryElements(entry) {
     response.append(partial);
     response.append(pending);
   } else if (entry.error) {
-    response.append(element('p', entry.error, 'inline-error'));
+    response.append(element('p', entry.error, entry.responseStatus === 'cancelled' ? 'stopped-note' : 'inline-error'));
   } else if (entry.kind === 'agents') {
     const results = element('div', undefined, 'agent-results');
     (Array.isArray(entry.results) ? entry.results : []).forEach((result, index) => {
@@ -1431,6 +1455,11 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
         body,
         settings.stream || entry.model === AUTO_SERVER,
         (frame) => {
+          if (Number.isFinite(frame.waitingMs)) {
+            if (!entry.reply) entry.progress = '답변을 기다리고 있어요 · ' + Math.round(frame.waitingMs / 1000) + '초';
+            if (activeChat() === chat) displayStream(entry);
+            return;
+          }
           if (frame.route?.harness) {
             entry.route = frame.route;
             entry.kind = frame.route.harness.settings.mode;
@@ -1459,6 +1488,10 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
               entry.previewMs = Math.round(performance.now() - started);
               entry.reply = frame.preview;
               entry.previewReady = true;
+              if (!operation.received && !entry.deep && !entry.plan) {
+                operation.received = true;
+                renderControls();
+              }
             }
             if (frame.plan) {
               entry.plan = frame.plan;
@@ -1519,6 +1552,8 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
       delete entry.choiceCalls;
       entry.languageAction = data.languageAction;
       if (data.reviews) entry.reviews = data.reviews;
+      operation.received = !!entry.reply.trim() && !entry.truncated;
+      renderControls();
       delete entry.progress;
       if (
         entry.kind === 'chat' &&
@@ -1540,7 +1575,19 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
       delete entry.progress;
     }
   } catch (failure) {
-    if (!operation.stopping && status?.profile === 'local') void loadModels(true);
+    if (operation.stopping && operation.received && entry.reply) {
+      // Only the optional suggestions were skipped. The answer is whole.
+      delete entry.progress;
+      entry.criteria ||= [];
+      if (guideSize && !plainRetry && !image && !tools.length)
+        await materialize(chat, entry, base, choice, keyRevision).catch(() => {});
+      return;
+    }
+    if (!operation.stopping) {
+      if (/HTTP (?:401|403)/.test(failure.message)) rejectedKey = keyRevision;
+      if (status?.profile === 'local') void loadModels(true);
+      else void loadStatus();
+    }
     const error = apiError(
       operation.stopMessage ||
         (operation.stopping ? '중단을 요청했어요. 이미 보낸 작업은 서버에서 마무리될 수 있어요.' : '') ||
@@ -1572,7 +1619,8 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
     entry.pending = false;
     delete entry.previewReady;
     delete entry.reviewing;
-    const stopped = operation.stopping;
+    const stopped = operation.stopping && !operation.received;
+    if (Turns.complete(entry)) rejectedKey = undefined;
     const saved = tx.finish(saveSessions, stopped);
     operation = null;
     void checkOptimization(true);

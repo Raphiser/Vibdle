@@ -73,7 +73,7 @@ const Grounding = (() => {
   function durations(text) {
     const values = [];
     for (const m of text.matchAll(
-      /(?:(기간|소요\s*시간)(?:은|는|이|가|:)?\s*)?(영업일\s*(?:기준\s*)?)?(\d{1,8})\s*(영업일|시간|일|분|주|개월)\s*(이내|내에|안에|후에|뒤에|소요|걸립|걸려|걸리|동안|간)?/g
+      /(?:(기간|소요\s*시간)(?:은|는|이|가|:)?\s*)?(영업일\s*(?:기준\s*)?)?(\d{1,8})\s*(영업일|시간|일|분|주|개월)\s*(이내|내에|안에|후에|뒤에|소요|걸립|걸려|걸리|걸린|동안|간)?/g
     )) {
       if (!m[5] && (!m[1] || /^(?:부터|~|[-–—])/.test(text.slice(m.index + m[0].length)))) continue;
       const kind = m[2] && m[4] === '일' ? '영업일' : m[4];
@@ -203,15 +203,28 @@ const Grounding = (() => {
       '$1아닙니다'
     );
   }
+  // Write numeric dates the way a Korean sentence does before comparing.
+  function sameDates(text) {
+    const day = (all, m, d) => +m >= 1 && +m <= 12 && +d >= 1 && +d <= 31 ? +m + '월 ' + +d + '일 ' : all;
+    return text
+      .replace(/(?<!\d)(?:19|20)\d\d\s*[-./]\s*(\d{1,2})\s*[-./]\s*(\d{1,2})(?!\d)\.?/g, day)
+      .replace(/(?<![\d/])(\d{1,2})\/(\d{1,2})(?=\s*(?:\([월화수목금토일]\)|(?:오전|오후)?\s*\d{1,2}\s*[:시]))/g, day)
+      .replace(/([월화수목금토일])\s*요일/g, '$1요일');
+  }
   function stamps(text) {
     const values = [];
+    let month, end = -1;
     for (const m of text.matchAll(
-      /(?<!\d)(?:(\d{1,2})월\s*)?(\d{1,2})일(?!간|째|본|부|정|상|반)|(?<!\d)(오전|오후)?[ \t]{0,3}(\d{1,2})(?:시(?!간|설|작|장)(?:\s*(\d{1,2})분|\s*(반))?|:(\d\d)(?!\d))|[월화수목금토일]요일/g
+      /(?<!\d)(?:(\d{1,2})월\s*)?(\d{1,2})일(?!간|째|본|부(?!터)|정|상|반)|(?<!\d)(오전|오후)?[ \t]{0,3}(\d{1,2})(?:시(?!간|설|작|장)(?:\s*(\d{1,2})분|\s*(반))?|:(\d\d)(?!\d))|[월화수목금토일]요일/g
     )) {
       let key;
       if (m[2]) {
-        if (!m[1]) continue;
-        key = Number(m[1]) + '/' + Number(m[2]);
+        // "11월 3일부터 5일까지" names the month once for the whole range.
+        const range = month && /^(?:\s*\([월화수목금토일]\)|\s*[월화수목금토일]요일)?\s*(?:부터|에서|[~∼〜–—-]|와|과|,|·)\s*$/.test(text.slice(end, m.index));
+        if (!m[1] && !range) { month = undefined; continue; }
+        month = m[1] ? Number(m[1]) : month;
+        end = m.index + m[0].length;
+        key = month + '/' + Number(m[2]);
       } else if (m[4]) {
         const h = Number(m[4]),
           minute = Number(m[5] || m[7] || (m[6] ? 30 : 0));
@@ -221,6 +234,42 @@ const Grounding = (() => {
       values.push({ key, label: m[0].trim(), period: m[3] });
     }
     return values;
+  }
+  // "1만 5천원", "1.5만 원" and "15,000원" are one amount.
+  function sameAmounts(text) {
+    return text.replace(/(?<![\d.,])\d[\d,]*(?:\.\d+)?\s*(?:억|천만|백만|십만|만|천)(?:\s*\d[\d,]*\s*(?:천만|백만|십만|만|천)?)*\s*원/g, amount => {
+      const units = { 억: 1e8, 천만: 1e7, 백만: 1e6, 십만: 1e5, 만: 1e4, 천: 1e3 };
+      let total = 0;
+      for (const [, n, unit] of amount.matchAll(/(\d[\d,]*(?:\.\d+)?)\s*(억|천만|백만|십만|만|천)?/g))
+        total += Number(n.replaceAll(',', '')) * (units[unit] || 1);
+      return String(Math.round(total)) + '원';
+    }).replace(/(?<![\d.,])\d{1,3}(?:,\d{3})+(?=\s*원)/g, n => n.replaceAll(',', ''));
+  }
+  // Values the user could verify with one step of arithmetic: a total, a
+  // difference, a share, or a count multiplied by a unit price.
+  function derivedAmounts(text) {
+    const facts = [...text.matchAll(/(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*(원|달러|명|개|대|건|장|권|점)/g)]
+      .slice(0, 12).map(m => [Number(m[1].replaceAll(',', '')), m[2]]);
+    const found = new Set(), add = (n, unit) => found.add(String(+n.toFixed(6)) + unit);
+    for (const unit of new Set(facts.map(f => f[1]))) {
+      const list = facts.filter(f => f[1] === unit).map(f => f[0]), sum = list.reduce((a, b) => a + b, 0);
+      // "3개 중 1개" is a part of the first number, so they are never added.
+      const part = new RegExp('\\d\\s*' + unit + '\\s*(?:중|가운데)').test(text);
+      if (!part) add(sum, unit);
+      for (const [i, a] of list.entries()) for (const b of list.slice(i + 1)) {
+        if (!part) add(a + b, unit);
+        add(Math.abs(a - b), unit);
+        for (const [x, y] of [[a, b], [b, a]]) if (y) for (const part of [x / y * 100, Math.abs(x - y) / y * 100, x / (x + y) * 100])
+          for (const digits of [0, 1, 2]) add(+part.toFixed(digits), '%');
+      }
+      for (const n of list) if (sum) for (const digits of [0, 1, 2]) add(+(n / sum * 100).toFixed(digits), '%');
+    }
+    const prices = facts.filter(f => /원|달러/.test(f[1])), counts = facts.filter(f => !/원|달러/.test(f[1]));
+    for (const [price, unit] of prices) {
+      for (const [n] of counts) add(price * n, unit);
+      add(price * counts.reduce((a, [n]) => a + n, 0), unit);
+    }
+    return found;
   }
 
   // Only a closed list of groups charged at one explicit price. Edits must
@@ -436,7 +485,7 @@ const Grounding = (() => {
       // Rank markers belong to the ordering check. They neither supply
       // nor replace the item's quantity, even when the numbers coincide.
       const relation = new RegExp(
-        name + '(?:은|는|이|가)?[ \\t|:：,–—/-]*(?:재고|수량|총|남은 수량)?[ \\t|:：,–—/-]*(\\d+)(?![\\d.]|[ \\t]*위)',
+        name + '(?:은|는|이|가)?[ \\t|:：,(（–—/-]*(?:재고|수량|총|남은 수량)?[ \\t|:：,–—/-]*(\\d+)(?![\\d.]|[ \\t]*위)',
         'g'
       );
       const found = [...text.matchAll(relation)];
@@ -519,17 +568,27 @@ const Grounding = (() => {
       }
     }
     // The user can settle an item in plain words, without saying that it
-    // has been "confirmed".
+    // has been "confirmed". Read the item and the value that follows it,
+    // whatever the sentence ending is.
     function* statements(text) {
       yield* resolutions(text);
-      const stated = /(?<![가-힣])([가-힣]{2,12}?)(?:의\s*(?:이름|성명))?(?:[은는이가을를]|만)\s*([가-힣A-Za-z0-9]{1,16}?(?:[ \t]+[가-힣A-Za-z0-9]{1,16}?){0,2}?)(?:이야|야|이에요|예요|입니다|이다|(?:으로|로)\s*(?:해|하자|하고|정했|정해|바꿔|변경|수정))(?=[.!。,\s]|$|줘|주세요)/g;
-      for (const [,field,value] of text.matchAll(stated)) {
-        if ((venue && field === '장소' || unknown.has(field)) && !/미정|미확정|미상|불명|모름|아직|비밀|아니/.test(value))
-          yield [field,compact(value)];
+      const fields = [...unknown, ...(venue ? ['장소'] : [])];
+      const value = '([가-힣A-Za-z0-9]{1,16}?(?:[ \\t]+[가-힣A-Za-z0-9]{1,16}?){0,2}?)';
+      const ending = '(?:이었|였|이야|야|이에요|예요|입니다|이다|이래|래|이고|고|이니|이더|이라|라고|(?:으로|로)(?=\\s|$)|임(?=\\s|$)|\\s+(?:맞|작가|님|씨)|(?=[.!。,\\n]|$))';
+      for (const field of fields) {
+        const names = field === '저자' ? '(?:저자|지은이|글쓴이|작가)' : field;
+        for (const [,item,rest] of text.matchAll(new RegExp('(?<![가-힣])' + names + '(?:의?\\s*(?:이름|성명))?(?:[은는이가을를만에]|\\s*[:：])\\s*' + value + ending + '([^.!?。\\n]*)', 'g')))
+          if (!doubtful.test(compact(item + rest.slice(0,14)))) yield [field,compact(item)];
+        const later = new RegExp('(?<![가-힣])' + names + '[은는이가를을]?\\s*(?:확인|알아|찾|정해|정했|결정)[^.!?。\\n]{0,10}[.!。]\\s*' + value + '(?:이야|야|이에요|예요|입니다|(?:으로|로)\\s)');
+        const item = later.exec(text)?.[1];
+        if (item && !doubtful.test(compact(item))) yield [field,compact(item)];
       }
+      if (venue) for (const [,place,rest] of text.matchAll(new RegExp('(?:^|[.!。,\\s])' + value + '에서\\s*((?:하|열|만나|모이|진행)[^.!?。\\n]*)','g')))
+        if (!doubtful.test(compact(place + rest))) yield ['장소',compact(place)];
     }
     return {resolutions, statements};
   }
+  const doubtful = /아니|아닌|아냐|말고|빼|삭제|지워|지우|제외|미정|미확정|미상|불명|비밀|아직|확실하지|확실치|인지|일지|모르|몰라|모름|추정|(?:쓰|적|넣|하)지마|않|못|(?<!틀림)없/;
 
   // The last direct correction applies. An edit can also withdraw one by
   // saying that the item is unknown again.
@@ -541,6 +600,14 @@ const Grounding = (() => {
     }
     return corrected;
   }
+  // Does the latest edit that mentions this value provide it? This does not
+  // depend on how the sentence is worded. undefined means "not mentioned".
+  function suppliedByEdit(edits, value) {
+    for (const edit of [...edits].reverse()) {
+      const text = compact(edit), at = text.lastIndexOf(value);
+      if (at >= 0) return !doubtful.test(text.slice(at + value.length).split(/[.!。,，]/)[0].slice(0,18));
+    }
+  }
 
   function resolutionConflicts({goal, edits = [], source = ''}, draft) {
     const reader = resolutionReader(goal);
@@ -550,10 +617,31 @@ const Grounding = (() => {
     const corrected = correctedItems({goal,edits});
     const supported = (field, value) => {
       if (!value) return corrected.has(field) || known.some(([key]) => key === field);
-      if (corrected.has(field)) return corrected.get(field).includes(value);
+      if (corrected.has(field)) return corrected.get(field).includes(value) ||
+        (value.includes(corrected.get(field)) && suppliedByEdit(edits,value) === true);
+      const withdrawn = edits.length && new RegExp(field + '[은는이가을를]?(?:다시|아직)?(?:알수없|미상|불명|모르|몰라|미정|미확정|정해지지)').test(compact(edits.at(-1)));
+      if (!withdrawn && suppliedByEdit(edits,value)) return true;
       return known.some(([key,actual]) => key === field && actual === value);
     };
     return [...new Set([...resolutions(draft)].filter(([field,value]) => !supported(field,value)).map(([field]) => field))];
+  }
+
+  // A reviewer may reword a document, but may not undo a value that the user
+  // corrected directly. Compare only values present before the review.
+  function lostCorrection({goal, edits = []}, before, after) {
+    const plain = text => compact(sameAmounts(sameDates(text)));
+    const [old, next, first] = [before,after,goal].map(plain);
+    for (const edit of edits) {
+      const text = sameAmounts(sameDates(edit));
+      const values = [...text.matchAll(/(?<![\d,.])\d[\d,.]*\d?\s*[가-힣%]{0,2}/g)].map(m => compact(m[0]).replace(/(?:으로?|[은는이가을를로에])$/, ''))
+        .concat([...text.matchAll(/(?<![가-힣A-Za-z])([가-힣A-Za-z]{2,12}?)(?:이었|이야|야|이에요|예요|입니다|이래|이고|이니|이더|이라고|에서|으로|로|임)(?=[\s.!,。]|$|[가-힣])/g)].map(m => m[1]));
+      for (const value of values)
+        if (value.length > 1 && old.includes(value) && !first.includes(value) && !next.includes(value)) {
+          if (/^\d/.test(value) && [...stamps(edit)].some(s => stamps(after).some(t => t.key === s.key))) continue;
+          return value;
+        }
+    }
+    return '';
   }
 
   function invitationIssue({ goal, choices = [], edits = [], source = '' }, draft) {
@@ -561,7 +649,7 @@ const Grounding = (() => {
         /인용|번역|그대로|빈칸|양식|템플릿/.test(goal)) return '';
     // A real contact in the source is not sufficient if the invitation
     // tells readers to use an address that is missing from the invitation.
-    const contact = /[\w.+-]{1,64}@[\w.-]{1,253}\.[a-z]{2,}|\(\d{2,4}\)[ \t]*\d{3,4}[-. ]?\d{4}|\d{2,4}[-. ]?\d{3,4}[-. ]?\d{4}|(?<!\d)1[568]\d{2}[-. ]?\d{4}(?!\d)|https?:\/\/\S+|(?:카카오톡|아이디)[ \t]*[:：][ \t]*@?[a-z0-9_][a-z0-9_.-]{1,63}/gi;
+    const contact = /[\w.+-]{1,64}@[\w.-]{1,253}\.[a-z]{2,}|\(?\d{2,4}\)[ \t]*\d{3,4}[-. ]?\d{4}|\d{2,4}[-. ]?\d{3,4}[-. ]?\d{4}|(?<!\d)1[568]\d{2}[-. ]?\d{4}(?!\d)|https?:\/\/\S+|(?:카카오톡|아이디)[ \t]*[:：][ \t]*@?[a-z0-9_][a-z0-9_.-]{1,63}/gi;
     const contactKey = value => value.replace(/[.。!，,)]*$/, '').replace(/^[\d()\s.-]+$/, phone => phone.replace(/\D/g, ''));
     const supplied = new Set([...([goal,...edits,source].join('\n')).matchAll(contact)].map(m=>contactKey(m[0])));
     let first, last;
@@ -618,7 +706,7 @@ const Grounding = (() => {
     const absenceReported = facts.some(f => absent.test(f));
     for (const clause of split(draft)) {
       if (known.has(meaning(clause))) continue;
-      if (dateBan && /(?:\d{1,4}(?:세기|년대)|[가-힣]{2,8}시대(?:에|의|로|때|작품)|(?:고려|조선|신라|고구려|백제|통일신라|발해)(?:전기|중기|후기|초기?|말기?)(?=에|의|로|제작|작품|그림|문헌|$))/.test(clause) &&
+      if (dateBan && /(?:\d{1,4}(?:세기|년대)|[가-힣]{2,8}시대(?:에|의|로|때|작품)|(?:고려|조선|신라|고구려|백제|통일신라|발해)(?:전기|중기|후기|초기?|말기?)(?=에|의|로|제작|작품|그림|문헌|$)|\d{1,4}여?년전|(?:근대|현대|중세|고대|개화기|일제강점기|선사)(?:의(?:책|작품|그림|도자기|유물|문서|물건|것)|에(?:제작|만든|만들|펴낸|쓴|그린)))/.test(clause) &&
           !knownEra(clause) && !/(?:어느|어떤|무슨)시대.{0,16}(?:알|확인할|판단할|추정할)수없/.test(clause))
         return '출처로 확인되지 않은 제작 시대나 연대 추정을 제거하세요.';
       if (symbol.test(extraSymbol(clause)) && !/상징.{0,12}(?:알|확인할|판단할)수없|상징하지않/.test(clause) &&
@@ -739,6 +827,8 @@ const Grounding = (() => {
     }
     const causeFact =
       /(?:서버|시스템|네트워크|통신|전산|장비|설비|배선|접속|결제|물류|배송|주문|트래픽|접속자|사용자|이용자|자재|인력|재고|원자재|부품|공급|생산|수요)(?:의)?(?:문제|점검|오류|장애|이상|고장|부하|과부하|폭주|증가|급증|집중|감소|불량|부족|지연|중단|차질)|시스템업데이트|기상악화|악천후|폭설|폭우|프로모션|마케팅효과|고객선호도변화/;
+    // A notice may use the formal word for the weather the user described.
+    const weather = [[/우천|폭우|강우/, /비가|비\s*때문|비로|비\s*예보|비\s*소식|장마/], [/강설|폭설/, /눈이|눈\s*때문|눈으로|눈\s*예보/], [/강풍/, /바람/], [/기상악화|악천후/, /비가|눈이|태풍|바람|날씨/]];
     const inferred = /가능성|가설|추정|의심|보입니다|일수있|것같|일경우/;
     const requestHypotheses = /가설|가능한원인|원인(?:을)?추정|추측해|원인후보|가능성(?:을)?제시/.test(scope);
 
@@ -804,7 +894,8 @@ const Grounding = (() => {
           )
         )
           return reject('“' + reason + '” 원인의');
-        const cause = s.match(/([가-힣A-Za-z]{2,18})(?:으로인해|로인해|때문에|탓에|에기인|이원인|가원인|때문입니다)/);
+        const known = weather.some(([name, facts]) => name.test(s) && facts.test(task + source));
+        const cause = !known && s.match(/([가-힣A-Za-z]{2,18})(?:으로인해|로인해|때문에|탓에|에기인|이원인|가원인|때문입니다)/);
         if (cause && !/경우|분석필요|확인필요|여부/.test(s) && !facts.includes(cause[1].slice(-4)))
           return reject('원인으로 제시한 내용의');
       }
@@ -816,11 +907,23 @@ const Grounding = (() => {
         scope
       )
     ) {
-      const deadlines = new Set(durations(original).map((d) => d.key));
+      const dayWords = { 하루: 1, 이틀: 2, 사흘: 3, 나흘: 4, 닷새: 5, 엿새: 6, 이레: 7, 여드레: 8, 아흐레: 9, 열흘: 10 };
+      const dated = sameDates(original), written = sameDates(draft);
+      const deadlines = new Set(durations(original.replace(/하루|이틀|사흘|나흘|닷새|엿새|이레|여드레|아흐레|열흘/g, w => dayWords[w] + '일')).map((d) => d.key));
       for (const term of durations(draft)) {
         if (!deadlines.has(term.key)) return reject('“' + term.label + '” 소요 시간의');
       }
-      const known = new Set(stamps(original).map((v) => v.key));
+      const known = new Set(stamps(dated).map((v) => v.key));
+      for (const [, day] of original.matchAll(/\(([월화수목금토일])\)/g)) known.add(day + '요일');
+      // A departure time plus one stated duration gives the time of arrival.
+      const spans = [...original.replace(/\d{1,2}\s*시\s*\d{1,2}\s*분/g, ' ').matchAll(/(?<![\d.])(?:(\d{1,2})\s*시간(?:\s*(\d{1,2})\s*분)?|(\d{1,3})\s*분)(?!\s*(?:전|마다))/g)]
+        .map(([, h, min, only]) => Number(h || 0) * 60 + Number(min || only || 0));
+      const sums = new Set();
+      if (spans.length === 1) for (const { key } of stamps(dated)) if (String(key).includes(':')) {
+        const [h, min] = key.split(':').map(Number), at = (h * 60 + min + spans[0]) % 1440;
+        sums.add(Math.floor(at / 60) + ':' + at % 60);
+      }
+      const reached = new Set(split(draft).filter(s => /도착|종료|마치|마칩|끝/.test(s)).flatMap(s => stamps(s).map(v => v.key)));
       // A bare weekday gives no authority to pick a particular week.
       // Retain the pair so a qualifier for a second event cannot be reused.
       const qualifiedDay = /(?:다다음|다음|이번|금|차|지난|저번)\s*주\s*[월화수목금토일]요일/g;
@@ -829,7 +932,8 @@ const Grounding = (() => {
         if (!knownDays.has(compact(day))) return reject('“' + day + '” 날짜의');
       }
       const ambiguous = !/오전|오후|아침|저녁|새벽|밤|낮|정오|자정|\d+:\d+/.test(original);
-      for (const item of stamps(draft)) {
+      for (const item of stamps(written)) {
+        if (sums.has(item.key) && reached.has(item.key)) continue;
         if (!known.has(item.key) || (ambiguous && item.period && Number(item.key.split(':')[0]) < 13))
           return reject('“' + item.label + '” 날짜·시각의');
       }
@@ -848,7 +952,7 @@ const Grounding = (() => {
         scope
       )
     ) {
-      const normalized = original
+      const normalized = sameAmounts(original)
         .replace(/[*_]/g, '')
         .replace(/(한|두|세|네)(?=\s*(?:명|개|대|건|장))/g, (v) => ({ 한: '1', 두: '2', 세: '3', 네: '4' })[v]);
       const amountPattern =
@@ -857,12 +961,18 @@ const Grounding = (() => {
         compact(value)
           .replaceAll(',', '')
           .replace(/^(\d+(?:\.\d+)?)(만|천)원$/, (_, n, u) => String(Number(n) * (u === '만' ? 10000 : 1000)) + '원');
-      const supported = new Set([...normalized.matchAll(amountPattern)].map((m) => magnitude(m[0])));
+      const stated = new RegExp(amountPattern.source.replace(/\(\?!월[^)]*\)$/, ''), 'g');
+      const supported = new Set([...normalized.matchAll(stated)].map((m) => magnitude(m[0])));
+      const derived = derivedAmounts(normalized);
+      const computed = /총|합계|합쳐|합하|합산|모두|전체|증가|감소|늘|줄|차이|더|덜|남은|남았|잔액|나머지|잔여|부족|누락|빠진|못\s*받|비율|비중|중\s|%|퍼센트/;
       // A verified before/after pair may supply both the unit and a computed difference.
       for (const row of ctx.changes || []) {
         for (const n of [row.before, row.after, row.delta]) supported.add(magnitude(Math.abs(n) + row.unit));
       }
-      for (const m of draft.matchAll(amountPattern)) {
+      const amounts = sameAmounts(draft);
+      for (const m of amounts.matchAll(amountPattern)) {
+        const near = amounts.slice(0, m.index).split(/[.!?。\n]/).at(-1) + amounts.slice(m.index).split(/[.!?。\n]/, 1)[0];
+        if (derived.has(magnitude(m[0])) && computed.test(near)) continue;
         if (!supported.has(magnitude(m[0]))) return reject('“' + m[0] + '” 수치의');
       }
     }
@@ -875,9 +985,14 @@ const Grounding = (() => {
     const action = [...choices].reverse().find((s) => /그래프|차트/.test(s));
     return !!action && !/제외|빼|삭제|제거|없이|대신|말고/.test(action);
   }
+  // A calculation or a table can be one part of the requested document. It
+  // must never replace the greeting, notice or report around it.
+  function wholeDocument(goal) {
+    return /메일|편지|안내문|안내\s*(?:문자|메시지|글)|공지|초대장|초청장|보고서|기획서|제안서|계획서|신청서|소개문|소개\s*글|기사|블로그|게시글|알림|답장|회신|문자(?:를|로)?\s*(?:써|작성|보내|만들)/.test(goal);
+  }
   function calculatedText(ctx) {
     const { goal, edits = [], source } = ctx;
-    if (!goal || source || goal.length > 1600 || /번역|코드|표로|JSON|CSV|검증만|검산만|예시|해설|단계별|비교표|그래프/i.test(goal)) return;
+    if (!goal || source || goal.length > 1600 || wholeDocument(goal) || /번역|코드|표로|JSON|CSV|검증만|검산만|예시|해설|단계별|비교표|그래프/i.test(goal)) return;
     const data = quantities(ctx);
     if (data?.deltas?.length === 2 && !edits.length && !/비율|몇\s*배|속도|월평균|백분율/.test(goal)) {
       const [a, b] = data.deltas.map(([, , n]) => n);
@@ -898,6 +1013,6 @@ const Grounding = (() => {
       return '(' + people.join(' + ') + ') × ' + rate.price + '원 = ' + rate.total + '원';
     }
   }
-  return { issue, prepare, quantities, quantityIssue, calculatedText, needsChart, sharedState, invitationAudience, resolutionConflicts, correctedItems };
+  return { issue, prepare, quantities, quantityIssue, calculatedText, wholeDocument, needsChart, sharedState, invitationAudience, resolutionConflicts, correctedItems, lostCorrection };
 })();
 if (typeof module !== 'undefined') module.exports = Grounding;

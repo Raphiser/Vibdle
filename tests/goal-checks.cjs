@@ -1,6 +1,6 @@
 'use strict';
 
-const { sceneSections } = require('../ui/task-engine.js');
+const { countScenes } = require('../ui/task-engine.js');
 const { ownerSlots } = require('../ui/office.js');
 const { resolutionConflicts } = require('../ui/grounding.js');
 
@@ -57,7 +57,7 @@ function checkGoal({ prompt, required, forbid, file }, document, task) {
   const requested = /그림책|이야기|시나리오|동화/.test(prompt) && !/글자|숫자|기호|제목도|표지|해설|목차|후기/.test(prompt) &&
     /(\d+|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*장면/.exec(prompt);
   const count = requested && (Number(requested[1]) || numbers.indexOf(requested[1]) + 1);
-  const sections = count && sceneSections(document);
+  const scenes = count && countScenes(document);
   const equivalent = [];
   const missing = required.filter((rule) => {
     if (contradicts(rule)) return true;
@@ -65,8 +65,9 @@ function checkGoal({ prompt, required, forbid, file }, document, task) {
     const ownerRule = owners && rule.includes('|') && pattern.test('정보 없음') &&
       rule.split('|').every(s => /^(미정|확인|미배정|미지정|미상|정보 없음|미제공|미기재)$/.test(s));
     if (ownerRule && owners.issue) return true;
-    if (sections && rule === count + '|' + numbers[count-1]) {
-      if (sections !== count) return true;
+    // The digit alone also matches "3세" or "세상", so count the scenes.
+    if (count && rule === count + '|' + numbers[count-1]) {
+      if (scenes ? scenes.count !== count : !pattern.test(document)) return true;
       if (!pattern.test(document))
         equivalent.push({ rule, reason: '고유한 장면 제목과 본문이 ' + count + '쌍' });
       return false;

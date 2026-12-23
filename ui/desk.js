@@ -239,6 +239,9 @@ function presentDocument(response, entry) {
   // Keep original review warnings above the save controls for blocked answers.
   if (!response.querySelector('.review-hold,.review-box,.inline-error,.source-notice,.language-warning'))
     head.append(actions);
+  const hold = entry.finalCheck?.ok === false && response.querySelector(':scope > .review-hold');
+  // Say why it was not saved before the document, then offer the next step.
+  if (hold) head.after(hold, actions);
   if (chat?.walkedThrough && chat.entries[0] === entry) head.before(stepIndicator(3));
 
   const visibleBody = response.querySelector('.report-lead') || body;

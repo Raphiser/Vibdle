@@ -68,7 +68,7 @@ The notes say that Minji will write the book club announcement by June 8. The ve
 ### Attach files
 
 - Click the paperclip **파일 첨부** (Attach file) or drag a file into the window. Click the filename to check the extracted text and remove anything unnecessary. With API, use only material you can share externally.
-- Vibdle reads PDFs with selectable text, DOCX, XLSX, CSV, TSV, TXT, MD and JSON. It can’t extract text from scanned images in a PDF. You can send up to six files per request, each up to 16 MB. The prompt and extracted text together can contain up to 65,536 bytes.
+- Vibdle reads PDFs with selectable text, DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Dates, times and percentages in XLSX files follow the cell format. Save HWP, HWPX, DOC and XLS files as DOCX, XLSX or PDF before attaching them. Vibdle can’t extract text from scanned images in a PDF. You can send up to six files per request, each up to 16 MB. The prompt and extracted text together can contain up to 65,536 bytes.
 - To send an image, choose a model that accepts images and select **도구 없이 답변** (Answer without tools). Attach one PNG, JPG or WebP file. [Learn more about attachments](../README.en.md#attachments)
 
 ## Review and save

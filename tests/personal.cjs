@@ -268,3 +268,38 @@ test('short event titles and explicit memo dates', () => {
   assert.equal(item('12월 17일 메모: 소모품 수령').record.date, '2026-12-17');
   assert.deepEqual(parse('최근에 작성한 메모 보여줘').query.words, []);
 });
+
+test('낱말에 든 글자를 시각이나 날짜로 읽지 않는다', () => {
+  const now = new Date(2026, 11, 23, 10);
+  const record = text => P.parse(text, now).record;
+  for (const [text, title, time] of [
+    ['내일 중요한 시험 있어', '중요한 시험', ''], ['내일 동네 시장 가기', '동네 시장 가기', ''], ['내일 만두 시식회', '만두 시식회', ''],
+    ['내일 모두 시청에서 만나기', '모두 시청에서 만나기', ''], ['내일 필요한 시설 점검', '필요한 시설 점검', ''],
+    ['내일 오후 3시 중요한 시험', '중요한 시험', '15:00'], ['내일 9시 동네 시장 가기', '동네 시장 가기', '09:00'],
+    ['내일 세 시 치과', '치과', '03:00'], ['내일 오후 두시에 회의', '회의', '14:00'], ['내일 3시반 회의', '회의', '03:30'], ['내일 10시부터 교육', '교육', '10:00'],
+  ]) {
+    const found = record(text);
+    assert.ok(found, text + ' → ' + JSON.stringify(P.parse(text, now)));
+    assert.equal(found.time, time, text);
+    assert.equal(found.date, '2026-12-24', text);
+    assert.ok(found.text.includes(title.split(' ').at(-1)), text + ' → ' + found.text);
+  }
+  assert.notEqual(record('2.5톤 트럭 예약')?.date, '2027-02-05');
+  assert.equal(record('2.5 트럭 예약')?.date, '2027-02-05');
+});
+
+test('‘지 마’로 이어지는 낱말을 부정으로 읽지 않는다', () => {
+  const now = new Date(2026, 11, 23, 10);
+  for (const text of ['내일 소식지 마감', '내일 공지 마감', '내일 편지 마무리']) assert.equal(P.parse(text, now).record?.date, '2026-12-24', text);
+  for (const text of ['내일 회의 가지 마', '내일 회의 하지 말고', '내일 회의 못 가', '내일 회의 하지 마세요']) assert.equal(P.parse(text, now).record, undefined, text);
+});
+
+test('문서 작성 요청을 메모로 저장하지 않는다', () => {
+  for (const text of ['보고서 작성해 줘', '거래처에 보낼 메일 써 줘', '회의 안내문 작성해 줘', '제안서 초안 써 주세요']) {
+    const result = P.parse(text, new Date(2026, 11, 23));
+    assert.equal(result.record, undefined, text);
+    assert.match(result.message, /대화/, text);
+  }
+  assert.equal(P.parse('메모 작성해 줘: 보고서 제출', new Date(2026, 11, 23)).record?.kind, 'memo');
+  assert.equal(P.parse('보고서 제출 기억해 줘', new Date(2026, 11, 23)).record?.kind, 'memo');
+});
