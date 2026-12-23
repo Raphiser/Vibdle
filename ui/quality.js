@@ -20,7 +20,7 @@ const qualityEnabled = () => (readCookie(qualityKey()) ?? getStorage('localStora
 
 // Bump when the local checks, interpretation of citations or rules change.
 // A document's revision and the rules used to review it are independent.
-const reviewRuleVersion = 33;
+const reviewRuleVersion = 34;
 const reviewRequestLimit = 3;
 const reviewedVersion = (entry) => entry.artifact?.number ?? entry.documentVersion ?? 1;
 function staleReview(entry) {
@@ -2091,9 +2091,11 @@ function detailIssue({ goal, edits = [], choices = [], source = '', rules = [] }
     if (uniqueMenuText({goal,edits,choices,source},draft) !== draft)
       return '같은 메뉴 설명을 반복하지 말고 각 메뉴의 고유한 설명을 한 번씩만 남겨 주세요.';
   }
+  const corrected = Grounding.correctedItems({goal, edits});
   for (const [, field] of requests.matchAll(
     /(?:^|\s)([가-힣]{2,12})[은는이가]\s*(?:알\s*수\s*없|미상|불명|모르|몰라)/g
   )) {
+    if (corrected.has(field)) continue; // The user has since supplied it.
     const absent =
       /^(?:의\s*(?:이름|성명|정보|기록))?(?:(?:이나|과|와)\s*[가-힣]{1,10})?[은는이가]?\s*(?:명시되지\s*않|기재되지\s*않|(?:기록(?:되었|돼|되어|된)?|기재(?:되었|돼|되어|된)?|표시(?:되었|돼|되어|된)?|남아)\s*있지\s*않)/;
     const asserted = (s) =>

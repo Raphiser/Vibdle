@@ -494,10 +494,10 @@ const Grounding = (() => {
 
   // A preceding "unknown" is not evidence if the draft also asserts a
   // resolution. Compare only explicit resolutions with user material.
-  function resolutionConflicts({goal, edits = [], source = ''}, draft) {
+  function resolutionReader(goal) {
     const venue = /장소[는가]?(?:\s*아직)?\s*(?:정해지지|(?:확정|결정)되지|미정|미확정)/.test(goal);
     const unknown = new Set([...goal.matchAll(/(?:^|\s)([가-힣]{2,12})[은는이가]\s*(?:알\s*수\s*없|미상|불명|모르|몰라)/g)].map(m => m[1]));
-    if (!venue && !unknown.size) return [];
+    if (!venue && !unknown.size) return;
     // "이제 진행자는 …" resolves another item, not the venue.
     const otherItem = /(?:^|\s)(?:참가비?|회비|비용|진행자|사회자|강사|발표자|담당자|주제|인원|정원|대상|도서|메뉴|준비물)(?:[은는이가을를]?\s|$)|(?:(?<![작넓좋같많높낮깊맑밝])은|를|을)\s|[가-힣]{2}는\s/;
     function* resolutions(text) {
@@ -519,7 +519,7 @@ const Grounding = (() => {
       }
     }
     // The user can settle an item in plain words, without saying that it
-    // has been "confirmed". The last direct correction replaces the rest.
+    // has been "confirmed".
     function* statements(text) {
       yield* resolutions(text);
       const stated = /(?<![가-힣])([가-힣]{2,12}?)(?:의\s*(?:이름|성명))?(?:[은는이가을를]|만)\s*([가-힣A-Za-z0-9]{1,16}?(?:[ \t]+[가-힣A-Za-z0-9]{1,16}?){0,2}?)(?:이야|야|이에요|예요|입니다|이다|(?:으로|로)\s*(?:해|하자|하고|정했|정해|바꿔|변경|수정))(?=[.!。,\s]|$|줘|주세요)/g;
@@ -528,8 +528,26 @@ const Grounding = (() => {
           yield [field,compact(value)];
       }
     }
+    return {resolutions, statements};
+  }
+
+  // The last direct correction applies. An edit can also withdraw one by
+  // saying that the item is unknown again.
+  function correctedItems({goal, edits = []}) {
+    const corrected = new Map(), reader = resolutionReader(goal);
+    if (reader) for (const text of edits) {
+      for (const [,field] of text.matchAll(/(?<![가-힣])([가-힣]{2,12})[은는이가을를]\s*(?:다시\s*|아직\s*)?(?:알\s*수\s*없|미상|불명|모르|몰라|미정|미확정|정해지지)/g)) corrected.delete(field);
+      for (const [field,value] of reader.statements(text)) if (value) corrected.set(field,value);
+    }
+    return corrected;
+  }
+
+  function resolutionConflicts({goal, edits = [], source = ''}, draft) {
+    const reader = resolutionReader(goal);
+    if (!reader) return [];
+    const {resolutions, statements} = reader;
     const known = [goal,source].flatMap(text => [...statements(text)]);
-    const corrected = new Map(edits.flatMap(text => [...statements(text)]).filter(([,value]) => value));
+    const corrected = correctedItems({goal,edits});
     const supported = (field, value) => {
       if (!value) return corrected.has(field) || known.some(([key]) => key === field);
       if (corrected.has(field)) return corrected.get(field).includes(value);
@@ -880,6 +898,6 @@ const Grounding = (() => {
       return '(' + people.join(' + ') + ') × ' + rate.price + '원 = ' + rate.total + '원';
     }
   }
-  return { issue, prepare, quantities, quantityIssue, calculatedText, needsChart, sharedState, invitationAudience, resolutionConflicts };
+  return { issue, prepare, quantities, quantityIssue, calculatedText, needsChart, sharedState, invitationAudience, resolutionConflicts, correctedItems };
 })();
 if (typeof module !== 'undefined') module.exports = Grounding;

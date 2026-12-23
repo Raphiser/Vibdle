@@ -393,3 +393,19 @@ test('구체적인 손상 상태는 파손 사실로 인정한다', async () => 
     await saves(goal, talk(text));
   for (const text of ['받은 상품에 문제가 있어요.', '안녕하세요. 상품에 문제가 있어요. 지금 교환하고 싶어요.']) blocks(goal, talk(text), /파손/);
 });
+
+test('처음에 모른다고 한 항목도 직접 정정하면 미상 표시를 요구하지 않는다', async () => {
+  const goal = '옛 책의 전시 캡션을 써 줘. 저자는 알 수 없어.';
+  const named = '저자는 김하늘입니다. 표지에 꽃 문양이 있습니다.';
+  for (const edit of ['저자는 김하늘이야.', '저자를 김하늘로 바꿔 줘.', '저자는 김하늘로 확인됐어.']) {
+    await saves(goal, named, [edit]);
+    await saves(goal, '김하늘이 쓴 책입니다. 표지에 꽃 문양이 있습니다.', [edit]);
+    blocks(goal, named.replace('김하늘', '박바다'), /저자/, [edit]);
+  }
+  await saves(goal, named, ['저자는 김하늘이야.', '문장을 짧게 다듬어 줘.']);
+  for (const edits of [[], ['표지는 파란색이야.'], ['저자는 김하늘이 아니야.'], ['저자는 김하늘이야.', '저자는 다시 미상으로 해 줘.'],
+    ['저자는 김하늘이야.', '다시 보니 저자는 알 수 없어.']])
+    blocks(goal, '표지에 꽃 문양이 있습니다.', /저자/, edits);
+  const two = '옛 책의 전시 캡션을 써 줘. 저자는 알 수 없어. 출판사는 몰라.';
+  blocks(two, named, /출판사/, ['저자는 김하늘이야.']);
+});
