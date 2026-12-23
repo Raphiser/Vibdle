@@ -2107,7 +2107,13 @@ fn compatibility_retries_stop_on_cancel_or_connection_replacement() {
                 );
             }
             let body = r#"{"error":"unsupported parameter stream_options"}"#;
-            write!(out,"HTTP/1.1 {code} Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            let sent = write!(
+                out,
+                "HTTP/1.1 {code} Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            // A stopped request may already have dropped its connection.
+            assert!(sent.is_ok() || expected_error.is_some());
             drop(out);
             if let Some(error) = expected_error {
                 listener.set_nonblocking(true).unwrap();
@@ -2526,6 +2532,12 @@ fn cloud_services_are_independent_revision_guarded_and_ephemeral() {
         .collect();
     assert_eq!(providers, CLOUD_SERVICES);
     ui.get("/api/models").assert_error(409);
+    // Without a key, or from a stale tab, a key check never contacts a provider.
+    ui.post("/api/key/check", json!({"keyRevision":0}))
+        .assert_error(403);
+    ui.post("/api/key/check", json!({"keyRevision":7}))
+        .assert_error(409);
+    ui.post("/api/key/check", json!({})).assert_error(400);
     // A stale or mismatched tab must not cause a request to the current provider.
     ui.post(
         "/api/models",
@@ -3259,6 +3271,51 @@ fn a_context_rejection_shrinks_the_answer_once_and_reports_its_own_kind() {
         let error = second.join().unwrap().json();
         assert_eq!(error["errorKind"], "context", "{error}");
         assert!(!error.to_string().contains("SENTINEL"));
+    });
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stopping_drops_the_upstream_connection_before_and_during_the_answer() {
+    let (ui, dir, listener) = tool_test();
+    let id = "ff000000-0000-0000-0000-000000000002";
+    thread::scope(|scope| {
+        let catalog = scope.spawn(|| ui.get("/api/models"));
+        serve_catalog(&listener);
+        catalog.join().unwrap().assert_success();
+        for (path, started) in [
+            ("/api/chat/stream", false),
+            ("/api/chat/stream", true),
+            ("/api/chat", false),
+        ] {
+            let request = json!({"model":"q","prompt":"hello","history":[],"requestId":id});
+            let response = scope.spawn(|| ui.post(path, request));
+            let (mut out, _) = listener.accept().unwrap();
+            configure(&out);
+            Http::read(out.try_clone().unwrap());
+            if started {
+                out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\n")
+                    .unwrap();
+            }
+            // Long enough for a waiting notice, which only a stream carries.
+            thread::sleep(Duration::from_millis(2300));
+            assert_eq!(
+                ui.post("/api/cancel", json!({"id":id})).json()["cancelled"],
+                true
+            );
+            let stopped = Instant::now();
+            assert_eq!(out.read(&mut [0; 16]).unwrap_or(0), 0);
+            let text = response.join().unwrap().text().to_owned();
+            assert!(stopped.elapsed() < Duration::from_secs(2));
+            let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(last["errorKind"], "cancelled", "{text}");
+            assert_eq!(
+                text.contains("\"waitingMs\":2"),
+                path.ends_with("stream") && !started,
+                "{text}"
+            );
+        }
     });
     drop(ui);
     let _ = std::fs::remove_dir_all(dir);

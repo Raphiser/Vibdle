@@ -1,6 +1,6 @@
 //! Fixed first-party routes. An API key never selects or overrides a URL.
 use super::{Provider, Result, client};
-use reqwest::{Url, blocking::RequestBuilder};
+use reqwest::{RequestBuilder, Url};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -110,6 +110,22 @@ impl Cloud {
         }
     }
 
+    // Free metadata lookups that fail for a wrong key. OpenRouter lists its
+    // models publicly, so only its key endpoint proves that a key works.
+    pub(super) fn key_request(self, provider: &Provider) -> Result<RequestBuilder> {
+        if self != Self::OpenRouter {
+            return self.request(provider, None);
+        }
+        let key = provider
+            .token
+            .as_deref()
+            .ok_or_else(|| format!("{} API 키를 등록하세요.", self.name()))?;
+        Ok(provider
+            .client
+            .get(provider.base.join("key").unwrap())
+            .bearer_auth(key))
+    }
+
     pub(super) fn catalog(self, mut data: Value) -> Result<crate::tokens::Catalog> {
         if self == Self::OpenAI
             && let Some(rows) = data["data"].as_array_mut()
@@ -148,6 +164,12 @@ impl Cloud {
 mod tests {
     use super::*;
     use serde_json::json;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        thread,
+        time::Duration,
+    };
 
     #[test]
     fn routes_authentication_and_wire_payloads() {
@@ -204,6 +226,140 @@ mod tests {
                         "max_tokens"
                     }],
                     321
+                );
+            }
+        }
+    }
+
+    // Only tests can point a service at another address.
+    fn mock(
+        service: Cloud,
+        replies: Vec<(u16, Value)>,
+    ) -> (Provider, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1/", listener.local_addr().unwrap());
+        let mut provider = Provider::new(
+            client(),
+            Url::parse(&base).unwrap(),
+            Some("demo-test".into()),
+        )
+        .unwrap();
+        provider.cloud = Some(service);
+        let server = thread::spawn(move || {
+            replies
+                .into_iter()
+                .map(|(code, body)| {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut request = Vec::new();
+                    let mut bytes = [0; 4096];
+                    loop {
+                        let size = stream.read(&mut bytes).unwrap();
+                        request.extend_from_slice(&bytes[..size]);
+                        let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                        let Some((head, sent)) = text.split_once("\r\n\r\n") else {
+                            continue;
+                        };
+                        let expected = head
+                            .split_once("content-length: ")
+                            .and_then(|(_, rest)| rest.lines().next()?.parse().ok())
+                            .unwrap_or(0);
+                        if sent.len() >= expected {
+                            break;
+                        }
+                    }
+                    let body = body.to_string();
+                    write!(stream, "HTTP/1.1 {code} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    String::from_utf8(request).unwrap()
+                })
+                .collect()
+        });
+        (provider, server)
+    }
+
+    #[test]
+    fn a_key_is_checked_without_a_generation() {
+        let detail = json!({"data":{"label":"private-label","limit":10,"limit_remaining":0}});
+        let (provider, server) = mock(
+            Cloud::OpenRouter,
+            vec![
+                (200, detail),
+                (200, json!({"data":{"limit":null,"limit_remaining":null}})),
+                (401, json!({"error":{"message":"PRIVATE"}})),
+                (403, json!({})),
+                (500, json!({})),
+            ],
+        );
+        assert_eq!(
+            provider.check_key().unwrap(),
+            json!({"valid":true,"limitReached":true})
+        );
+        assert_eq!(
+            provider.check_key().unwrap(),
+            json!({"valid":true,"limitReached":false})
+        );
+        for (status, kind) in [("401", "auth"), ("403", "auth"), ("500", "server")] {
+            let error = provider.check_key().unwrap_err();
+            assert!(
+                error.contains(status) && !error.contains("PRIVATE"),
+                "{error}"
+            );
+            assert_eq!(crate::failure::kind(&error), kind);
+        }
+        for request in server.join().unwrap() {
+            assert!(request.starts_with("GET /v1/key HTTP/1.1\r\n"), "{request}");
+            assert!(request.contains("authorization: Bearer demo-test\r\n"));
+        }
+        for service in [Cloud::OpenAI, Cloud::Anthropic] {
+            let (provider, server) =
+                mock(service, vec![(200, json!({"data":[]})), (401, json!({}))]);
+            assert_eq!(
+                provider.check_key().unwrap(),
+                json!({"valid":true,"limitReached":false})
+            );
+            assert!(provider.check_key().is_err());
+            for request in server.join().unwrap() {
+                assert!(request.starts_with("GET /v1/models"), "{request}");
+            }
+        }
+    }
+
+    #[test]
+    fn each_service_sends_and_reads_a_whole_answer() {
+        let answer = json!({"choices":[{"message":{"content":"응답"},"finish_reason":"stop"}],"usage":{"completion_tokens":3}});
+        for service in Cloud::ALL {
+            let (provider, server) = mock(
+                service,
+                vec![
+                    (200, answer.clone()),
+                    (402, json!({"error":"PRIVATE"})),
+                    (429, json!({"error":"PRIVATE"})),
+                ],
+            );
+            let body = || json!({"model":"m","max_tokens":64,"messages":[{"role":"user","content":"안녕"}],"reasoning":{"effort":"none"}});
+            let result = provider.generate(body(), &|| Ok(()), |_| Ok(())).unwrap();
+            assert_eq!(result["reply"], "응답");
+            for kind in ["credit", "rate"] {
+                let error = provider
+                    .generate(body(), &|| Ok(()), |_| Ok(()))
+                    .unwrap_err();
+                assert_eq!(crate::failure::kind(&error), kind);
+                assert!(!error.contains("PRIVATE"));
+            }
+            assert!(provider.cooling_down());
+            for request in server.join().unwrap() {
+                let (head, body) = request.split_once("\r\n\r\n").unwrap();
+                assert!(head.starts_with("POST /v1/chat/completions "));
+                assert!(head.contains("authorization: Bearer demo-test"));
+                let body: Value = serde_json::from_str(body).unwrap();
+                assert_eq!(body["messages"][0]["content"], "안녕");
+                assert_eq!(
+                    body.get("reasoning").is_some(),
+                    service == Cloud::OpenRouter
+                );
+                assert_eq!(
+                    body.get("max_completion_tokens").is_some(),
+                    service == Cloud::OpenAI
                 );
             }
         }

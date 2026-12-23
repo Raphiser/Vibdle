@@ -1,22 +1,20 @@
 mod adaptation;
 #[cfg(feature = "cloud")]
 mod cloud;
+mod transport;
 use crate::{completion, tokens};
 pub(crate) use adaptation::{Auxiliary, ProposalSettings};
 #[cfg(feature = "cloud")]
 pub use cloud::Cloud;
-use reqwest::{
-    Url,
-    blocking::{Client, ClientBuilder, Request},
-    redirect::Policy,
-};
-use serde_json::Value;
+use reqwest::{Client, ClientBuilder, Request, Url, redirect::Policy};
+use serde_json::{Value, json};
 use std::{
     io::{BufReader, Read},
-    net::{IpAddr, SocketAddr, ToSocketAddrs},
+    net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex, Once},
     time::{Duration, Instant},
 };
+use transport::Response;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -30,6 +28,8 @@ pub struct Provider {
     retry_after: Arc<Mutex<Option<Instant>>>,
     diagnostic_calls: Option<std::sync::atomic::AtomicUsize>,
 }
+
+const HEARTBEAT: Duration = Duration::from_secs(2);
 
 fn client() -> ClientBuilder {
     Client::builder()
@@ -77,6 +77,14 @@ impl Provider {
     }
 
     pub fn intranet(address: &str, token: Option<String>) -> Result<Self> {
+        Self::intranet_with(address, token, Arc::new(transport::system_lookup))
+    }
+
+    fn intranet_with(
+        address: &str,
+        token: Option<String>,
+        lookup: Arc<transport::Lookup>,
+    ) -> Result<Self> {
         let base = Url::parse(&format!("{}/", address.trim_end_matches('/')))
             .map_err(|_| "VIBDLE_LOCAL_BASE_URL 주소 오류")?;
         if !matches!(base.scheme(), "http" | "https")
@@ -89,22 +97,19 @@ impl Provider {
             return Err("인증정보, 쿼리 없이 /v1로 끝나는 폐쇄망 서버 주소를 입력하세요.".into());
         }
         let host = base.host_str().ok_or("호스트가 없습니다.")?;
-        let name = host.trim_matches(['[', ']']);
-        let port = base.port_or_known_default().ok_or("잘못된 포트입니다.")?;
-        let addresses: Vec<_> = (name, port)
-            .to_socket_addrs()
-            .map_err(|_| NO_NAME)?
-            .collect();
-        if addresses.is_empty() || !addresses.iter().all(|addr| internal(addr.ip())) {
-            return Err("로컬 모드에서는 루프백과 사설 IP만 허용됩니다.".into());
+        base.port_or_known_default().ok_or("잘못된 포트입니다.")?;
+        // A name that cannot be found yet, such as before a VPN connects, is
+        // checked when it is used. An address that was found must be internal.
+        match lookup(host.trim_matches(['[', ']'])) {
+            Ok(found) => transport::check_addresses(&base, &found, token.is_some())?,
+            Err(_) if base.domain().is_some() => {}
+            Err(_) => return Err(NO_NAME.into()),
         }
-        check_transport(&base, &addresses, token.is_some())?;
-        // Pin DNS to the validated addresses, including subsequent turns.
-        let builder = if base.domain().is_some() {
-            client().resolve_to_addrs(host, &addresses)
-        } else {
-            client()
-        };
+        let builder = client().dns_resolver(Arc::new(transport::Intranet {
+            url: base.clone(),
+            authenticated: token.is_some(),
+            lookup,
+        }));
         Self::new(builder, base, token)
     }
 
@@ -184,24 +189,25 @@ impl Provider {
     fn pause(&self) {
         *self.retry_after.lock().unwrap() = Some(Instant::now() + Duration::from_secs(10));
     }
-    fn send(
+    fn send<'a>(
         &self,
         body: Option<&Value>,
-        current: &dyn Fn() -> Result<()>,
-    ) -> Result<reqwest::blocking::Response> {
-        let response = self.transmit(body, None, current)?;
+        current: &'a dyn Fn() -> Result<()>,
+    ) -> Result<Response<'a>> {
+        let response = self.transmit(body, None, current, &mut || current())?;
         if !response.status().is_success() {
             return Err(status_error(response.status().as_u16()));
         }
         Ok(response)
     }
 
-    fn transmit(
+    fn transmit<'a>(
         &self,
         body: Option<&Value>,
         optional: Option<Duration>,
-        current: &dyn Fn() -> Result<()>,
-    ) -> Result<reqwest::blocking::Response> {
+        current: &'a dyn Fn() -> Result<()>,
+        waiting: &mut dyn FnMut() -> Result<()>,
+    ) -> Result<Response<'a>> {
         let mut request = self.request(body)?;
         if let Some(timeout) = optional {
             *request.timeout_mut() = Some(timeout);
@@ -216,12 +222,13 @@ impl Provider {
         // A request may have been stopped, or its connection replaced, while
         // waiting for an earlier attempt's parameter rejection.
         current()?;
-        let response = self.client.execute(request).map_err(|e| {
-            if body.is_some() && optional.is_none() {
-                self.pause();
-            }
-            transport_error(&e)
-        })?;
+        let response =
+            transport::execute(&self.client, request, current, waiting)?.map_err(|e| {
+                if body.is_some() && optional.is_none() {
+                    self.pause();
+                }
+                transport_error(&e)
+            })?;
         let status = response.status();
         if body.is_some()
             && optional.is_none()
@@ -235,13 +242,19 @@ impl Provider {
         Ok(response)
     }
 
-    fn data(response: reqwest::blocking::Response) -> Result<Value> {
+    fn data(response: Response<'_>) -> Result<Value> {
         let mut bytes = Vec::new();
         const LIMIT: u64 = completion::BYTE_LIMIT;
         response
             .take(LIMIT + 1)
             .read_to_end(&mut bytes)
-            .map_err(|_| "응답 수신 실패")?;
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::TimedOut {
+                    "모델 서버 응답 시간 초과"
+                } else {
+                    "응답 수신 실패"
+                }
+            })?;
         if bytes.len() as u64 > LIMIT {
             return Err("응답 크기 제한 초과".into());
         }
@@ -267,17 +280,40 @@ impl Provider {
     pub fn quick_catalog(&self) -> Result<tokens::Catalog> {
         let mut req = self.request(None)?;
         *req.timeout_mut() = Some(Duration::from_secs(2));
-        let response = self.client.execute(req).map_err(|e| transport_error(&e))?;
+        let response = transport::execute(&self.client, req, &|| Ok(()), &mut || Ok(()))?
+            .map_err(|e| transport_error(&e))?;
         if !response.status().is_success() {
             return Err(status_error(response.status().as_u16()));
         }
         self.parse_catalog(Self::data(response)?)
     }
+    #[cfg(feature = "cloud")]
+    pub fn check_key(&self) -> Result<Value> {
+        let service = self.cloud.ok_or("API 연결이 아닙니다.")?;
+        let mut req = service
+            .key_request(self)?
+            .build()
+            .map_err(|_| "요청 생성 실패. 인증 키 형식을 확인하세요.")?;
+        *req.timeout_mut() = Some(Duration::from_secs(15));
+        let response = transport::execute(&self.client, req, &|| Ok(()), &mut || Ok(()))?
+            .map_err(|e| transport_error(&e))?;
+        if !response.status().is_success() {
+            return Err(status_error(response.status().as_u16()));
+        }
+        let data = Self::data(response)?;
+        // Keep the account's label, usage and amounts out of the browser.
+        let spent = data["data"]["limit_remaining"]
+            .as_f64()
+            .is_some_and(|left| left <= 0.0);
+        Ok(json!({"valid":true,"limitReached":spent}))
+    }
     pub fn metrics(&self) -> Option<String> {
         let mut req = self.request(None).ok()?;
         *req.url_mut() = self.base.join("../metrics").ok()?;
         *req.timeout_mut() = Some(Duration::from_millis(900));
-        let response = self.client.execute(req).ok()?;
+        let response = transport::execute(&self.client, req, &|| Ok(()), &mut || Ok(()))
+            .ok()?
+            .ok()?;
         if !response.status().is_success() {
             return None;
         }
@@ -304,10 +340,22 @@ impl Provider {
         mut body: Value,
         deadline: Option<Instant>,
         current: &dyn Fn() -> Result<()>,
-        emit: impl FnMut(Value) -> Result<()>,
+        mut emit: impl FnMut(Value) -> Result<()>,
     ) -> Result<Value> {
         let mut changes = 0;
-        let response = loop {
+        // Show that a slow or queued model is still being waited for. Writing it
+        // also notices a browser that has gone away.
+        let started = Instant::now();
+        let mut shown = Duration::ZERO;
+        let mut waiting = || {
+            current()?;
+            if started.elapsed() >= shown + HEARTBEAT {
+                shown = started.elapsed();
+                emit(json!({"waitingMs":shown.as_millis() as u64}))?;
+            }
+            Ok(())
+        };
+        let mut response = loop {
             self.adapt(&mut body);
             let timeout = deadline
                 .map(|end| {
@@ -315,7 +363,7 @@ impl Provider {
                         .ok_or("모델 서버 응답 시간 초과")
                 })
                 .transpose()?;
-            let response = self.transmit(Some(&body), timeout, current)?;
+            let response = self.transmit(Some(&body), timeout, current, &mut waiting)?;
             let code = response.status().as_u16();
             if !matches!(code, 400 | 422) {
                 break response;
@@ -341,16 +389,32 @@ impl Provider {
             .as_u64()
             .or_else(|| body["max_completion_tokens"].as_u64())
             .ok_or("출력 한도 누락")? as u32;
-        if response
-            .headers()
-            .get("content-type")
-            .and_then(|header| header.to_str().ok())
-            .is_some_and(|value| value.starts_with("text/event-stream"))
+        let first = response.prepare(&mut waiting);
+        let result = if first.is_ok()
+            && response
+                .headers()
+                .get("content-type")
+                .and_then(|header| header.to_str().ok())
+                .is_some_and(|value| value.starts_with("text/event-stream"))
         {
             completion::events(BufReader::new(response), limit, emit)
         } else {
-            completion::json_reply(&Self::data(response)?, limit)
+            first
+                .map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::TimedOut {
+                        "모델 서버 응답 시간 초과".to_owned()
+                    } else {
+                        e.get_ref().map_or_else(String::new, |e| e.to_string())
+                    }
+                })
+                .and_then(|_| Self::data(response))
+                .and_then(|data| completion::json_reply(&data, limit))
+        };
+        if result.is_err() {
+            // Report why the connection was dropped, not that it was.
+            current()?;
         }
+        result
     }
 
     // Some compatible servers deliver SSE even when stream=false. Consume
@@ -400,7 +464,12 @@ fn transport_error(error: &reqwest::Error) -> &'static str {
         {
             return "서버 연결 실패. 모델 서버가 꺼져 있거나 포트가 다릅니다. 서버 실행 상태와 주소를 확인하세요.";
         }
-        if cause.to_string().starts_with("dns error") {
+        if cause.is::<transport::Refused>() {
+            return "로컬 모드에서는 루프백과 사설 IP만 허용됩니다. 서버 이름이 가리키는 주소를 확인하세요.";
+        }
+        if cause.to_string().starts_with("dns error")
+            && cause.source().is_none_or(|e| !e.is::<transport::Refused>())
+        {
             return NO_NAME;
         }
         source = cause.source();
@@ -433,7 +502,6 @@ fn status_error(code: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
     #[test]
     fn internal_only() {
         for invalid in [
@@ -454,6 +522,80 @@ mod tests {
         ] {
             assert!(Provider::intranet(valid, None).is_ok(), "{valid}");
         }
+    }
+    #[test]
+    fn names_are_looked_up_again_and_still_checked() {
+        use std::{io::Write, net::TcpListener, sync::atomic::AtomicUsize};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let turn = Arc::new(AtomicUsize::new(0));
+        let step = turn.clone();
+        // The name is unknown at first, then moves between addresses.
+        let lookup = move |name: &str| {
+            assert_eq!(name, "model.internal.test");
+            match step.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 | 1 => Err(std::io::ErrorKind::NotFound.into()),
+                2 => Ok(vec!["127.0.0.1:0".parse().unwrap()]),
+                3 => Ok(vec!["8.8.8.8:0".parse().unwrap()]),
+                _ => Ok(vec![
+                    "10.0.0.1:0".parse().unwrap(),
+                    "8.8.8.8:0".parse().unwrap(),
+                ]),
+            }
+        };
+        let address = format!("http://model.internal.test:{port}/v1");
+        let provider = Provider::intranet_with(&address, None, Arc::new(lookup)).unwrap();
+        assert_eq!(provider.quick_catalog().unwrap_err(), NO_NAME);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 2048]).unwrap();
+            let body = r#"{"data":[{"id":"demo"}]}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        assert!(provider.quick_catalog().unwrap().contains_key("demo"));
+        server.join().unwrap();
+        for _ in 0..2 {
+            let error = provider.quick_catalog().unwrap_err();
+            assert!(error.contains("사설 IP만"), "{error}");
+        }
+        assert_eq!(turn.load(std::sync::atomic::Ordering::SeqCst), 5);
+        // A key is never sent over HTTP to another machine that a name points to.
+        let address = "http://model.internal.test/v1";
+        let remote = |_: &str| Ok(vec!["10.0.0.1:0".parse().unwrap()]);
+        assert!(
+            Provider::intranet_with(address, Some("test-only".into()), Arc::new(remote)).is_err()
+        );
+    }
+    #[test]
+    fn connection_failures_have_different_causes() {
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let provider = Provider::intranet(&format!("http://127.0.0.1:{port}/v1"), None).unwrap();
+        let error = provider.quick_catalog().unwrap_err();
+        assert_eq!(crate::failure::kind(&error), "refused", "{error}");
+        assert!(!error.contains(&port.to_string()));
+        // A plain HTTP server behind an https address.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            use std::io::Write;
+            while let Ok((mut stream, _)) = listener.accept() {
+                let _ = stream.read(&mut [0; 512]);
+                let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            }
+        });
+        let provider = Provider::intranet(&format!("https://127.0.0.1:{port}/v1"), None).unwrap();
+        let error = provider.quick_catalog().unwrap_err();
+        assert_eq!(crate::failure::kind(&error), "tls", "{error}");
+        assert_eq!(crate::failure::kind(NO_NAME), "dns");
     }
     #[test]
     fn local_request() {

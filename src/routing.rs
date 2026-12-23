@@ -444,8 +444,9 @@ impl Router {
     }
     pub fn catalog(&self) -> Result<Catalog> {
         if !self.configured {
-            let mut cache = self.single_catalog.lock().unwrap();
+            // A slow listing must not hold up answers that only need limits.
             let result = self.nodes[0].client.as_ref().unwrap().catalog();
+            let mut cache = self.single_catalog.lock().unwrap();
             match &result {
                 Ok(catalog) => *cache = Some(catalog.clone()),
                 Err(_) => {
@@ -473,6 +474,14 @@ impl Router {
             );
         }
         Ok(result)
+    }
+    #[cfg(feature = "cloud")]
+    pub fn check_key(&self) -> Result<Value> {
+        self.nodes[0]
+            .client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .check_key()
     }
     pub fn models(&self) -> Result<Vec<String>> {
         Ok(self.catalog()?.into_keys().collect())

@@ -766,6 +766,26 @@ impl Server {
                     .progress(&decode::<Progress>(&request.body)?.id)
             }
             (Method::Post, "/api/key") => self.profile.update_key(&request.body)?,
+            // The browser asks for this only right after the user saves or picks a key.
+            #[cfg(feature = "cloud")]
+            (Method::Post, "/api/key/check") => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields, rename_all = "camelCase")]
+                struct Check {
+                    key_revision: u64,
+                }
+                let Check { key_revision } = decode(&request.body)?;
+                if !matches!(self.profile, Profile::Cloud(_)) {
+                    return Err(Error::message(404, "Vibdle API 전용 설정입니다."));
+                }
+                let router = self.profile.request_provider(Some(key_revision))?;
+                let mut result = router.check_key().map_err(upstream_error)?;
+                if !self.profile.provider_is_current(&router) {
+                    return Err(Error::message(409, KEY_CHANGED));
+                }
+                result["keyRevision"] = json!(key_revision);
+                result
+            }
             #[cfg(feature = "cloud")]
             (Method::Post, "/api/selection") => match &self.profile {
                 Profile::Cloud(state) => state.lock().unwrap().select_model(&request.body)?,
@@ -1068,6 +1088,9 @@ impl Server {
                             Err("승인하지 않아 도구를 실행하지 않았습니다.".into())
                         };
                     }
+                    if frame["waitingMs"].is_u64() {
+                        return Ok(());
+                    }
                     if let Some(plan) = frame["plan"].as_array() {
                         let mut state = batch.0.lock().unwrap();
                         state.states = vec!["queued"; plan.len()];
@@ -1095,7 +1118,12 @@ impl Server {
                 .map_err(upstream_error)?
         } else {
             engine
-                .answer(&history, prompt, stream, &mut emit)
+                .answer(&history, prompt, stream, &mut |mut frame| {
+                    if frame["waitingMs"].is_u64() {
+                        frame["stage"] = json!("모델의 첫 응답을 기다리고 있어요");
+                    }
+                    emit(frame)
+                })
                 .map_err(upstream_error)?
         };
         if guidance {
