@@ -518,7 +518,7 @@ impl Engine<'_> {
             || self.instruction.is_some()
             || draft["truncated"] == true
             || draft["next"]["ask"] == true
-            || prompt.contains(['@', '$'])
+            || crate::extensions::tagged(prompt).next().is_some()
         {
             return Ok(());
         }

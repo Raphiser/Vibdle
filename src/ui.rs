@@ -409,7 +409,7 @@ impl Server {
         provider: &Arc<Router>,
     ) -> crate::Result<()> {
         if !running.active() {
-            return Err("사용자가 요청을 중단했습니다.".into());
+            return Err(crate::failure::CANCELLED.into());
         }
         if !self.profile.provider_is_current(provider) {
             return Err(KEY_CHANGED.into());
@@ -912,7 +912,7 @@ impl Server {
             || (live_settings
                 && mode != work::Mode::Basic
                 && assignment.settings.mode.main() == work::Mode::Basic
-                && (prompt.split_whitespace().any(|w| w.starts_with(['@', '$']))
+                && (crate::extensions::tagged(&prompt).next().is_some()
                     || crate::extensions::managed::has_auto(&self.name).map_err(upstream_error)?))
         {
             assignment.settings.mode = mode.into();
@@ -969,7 +969,7 @@ impl Server {
             && choice_stage.is_none()
             && review_stage.is_none()
             && image.is_none()
-            && !prompt.contains(['@', '$']);
+            && crate::extensions::tagged(&prompt).next().is_none();
         let check_usage = if plan_checks {
             emit(json!({"stage":"AI가 요청에서 완료 조건을 정하고 있어요"}))
                 .map_err(upstream_error)?;

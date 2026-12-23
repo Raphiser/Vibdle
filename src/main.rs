@@ -6,6 +6,7 @@ mod completion;
 #[cfg(feature = "cloud")]
 mod credentials;
 mod extensions;
+mod failure;
 mod harness;
 mod language;
 mod mcp;

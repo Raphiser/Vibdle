@@ -198,7 +198,9 @@ impl Response {
 
     pub fn write(result: Result<Self>, stream: &mut TcpStream) -> io::Result<()> {
         let response = result.unwrap_or_else(|Error(code, message)| {
-            let mut response = Self::json(json!({ "error": message }));
+            let mut response = Self::json(
+                json!({ "error": message, "errorKind": crate::failure::kind(&message) }),
+            );
             response.code = code;
             response
         });
@@ -255,7 +257,9 @@ pub fn stream(
         |value: Value| writeln!(stream, "{value}").map_err(|_| "브라우저 연결 종료".to_string());
     let last = match run(&mut emit) {
         Ok(data) => json!({"result":data}),
-        Err(Error(_, message)) => json!({"error":message}),
+        Err(Error(_, message)) => {
+            json!({"error":message,"errorKind":crate::failure::kind(&message)})
+        }
     };
     writeln!(stream, "{last}")
 }

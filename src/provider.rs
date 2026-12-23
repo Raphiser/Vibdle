@@ -93,7 +93,7 @@ impl Provider {
         let port = base.port_or_known_default().ok_or("잘못된 포트입니다.")?;
         let addresses: Vec<_> = (name, port)
             .to_socket_addrs()
-            .map_err(|_| "폐쇄망 서버 주소를 확인하세요.")?
+            .map_err(|_| NO_NAME)?
             .collect();
         if addresses.is_empty() || !addresses.iter().all(|addr| internal(addr.ip())) {
             return Err("로컬 모드에서는 루프백과 사설 IP만 허용됩니다.".into());
@@ -220,11 +220,7 @@ impl Provider {
             if body.is_some() && optional.is_none() {
                 self.pause();
             }
-            if e.is_timeout() {
-                "모델 서버 응답 시간 초과"
-            } else {
-                "서버 연결 실패. 주소, TLS 인증서와 네트워크를 확인하세요."
-            }
+            transport_error(&e)
         })?;
         let status = response.status();
         if body.is_some()
@@ -271,10 +267,7 @@ impl Provider {
     pub fn quick_catalog(&self) -> Result<tokens::Catalog> {
         let mut req = self.request(None)?;
         *req.timeout_mut() = Some(Duration::from_secs(2));
-        let response = self
-            .client
-            .execute(req)
-            .map_err(|_| "모델 목록 연결 실패")?;
+        let response = self.client.execute(req).map_err(|e| transport_error(&e))?;
         if !response.status().is_success() {
             return Err(status_error(response.status().as_u16()));
         }
@@ -330,11 +323,17 @@ impl Provider {
             // Do not update later requests' compatibility preferences from
             // an attempt that was already cancelled while waiting for headers.
             current()?;
-            if changes >= 2
-                || self.diagnostic_calls.is_some()
-                || !self.rejected_parameter(&body, response)
-            {
-                return Err(status_error(code));
+            let reason = adaptation::rejection(response);
+            let retry = changes < 2
+                && self.diagnostic_calls.is_none()
+                && (self.rejected_parameter(&body, &reason)
+                    || adaptation::fit_context(&mut body, &reason));
+            if !retry {
+                return Err(if adaptation::exceeds_context(&reason) {
+                    crate::failure::CONTEXT.into()
+                } else {
+                    status_error(code)
+                });
             }
             changes += 1;
         };
@@ -388,12 +387,42 @@ impl Provider {
     }
 }
 
+// Tell a stopped server, a misspelled name and a certificate problem apart.
+// Only the error's type is inspected, never the address or a response body.
+fn transport_error(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() && !error.is_connect() {
+        return "모델 서버 응답 시간 초과";
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        if let Some(io) = cause.downcast_ref::<std::io::Error>()
+            && io.kind() == std::io::ErrorKind::ConnectionRefused
+        {
+            return "서버 연결 실패. 모델 서버가 꺼져 있거나 포트가 다릅니다. 서버 실행 상태와 주소를 확인하세요.";
+        }
+        if cause.to_string().starts_with("dns error") {
+            return NO_NAME;
+        }
+        source = cause.source();
+    }
+    if error.is_timeout() {
+        "서버 연결 실패. 정해진 시간 안에 연결되지 않았습니다. 주소, 방화벽과 네트워크를 확인하세요."
+    } else if error.is_connect() && error.url().is_some_and(|url| url.scheme() == "https") {
+        "서버 연결 실패. TLS 인증서를 확인하지 못했습니다. 인증서와 https 지원 여부를 확인하세요."
+    } else {
+        "서버 연결 실패. 주소, TLS 인증서와 네트워크를 확인하세요."
+    }
+}
+const NO_NAME: &str =
+    "서버 연결 실패. 서버 이름을 찾지 못했습니다. 주소의 철자와 네트워크를 확인하세요.";
+
 // Never include raw upstream error bodies, headers or credentials in diagnostics.
 fn status_error(code: u16) -> String {
     let help = match code {
         300..=399 => "리디렉션 차단. 최종 서버 주소를 확인하세요.",
         401 | 403 => "API 키와 접근 권한을 확인하세요.",
         402 => "계정 크레딧 또는 사용 한도를 확인하세요.",
+        413 => crate::failure::CONTEXT,
         400 | 404 | 422 => "모델 ID, 주소와 도구 지원 여부를 확인하세요.",
         429 => "요청 한도 초과. 잠시 후 다시 시도하세요.",
         _ => "서버 요청 실패",

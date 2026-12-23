@@ -8,7 +8,7 @@ use managed::{Mode, Source};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -50,6 +50,9 @@ pub struct Registry {
     root: PathBuf,
     skill_errors: usize,
     server_count: usize,
+    // Names the user registered, including disabled and failed entries.
+    known_skills: BTreeSet<String>,
+    known_servers: BTreeSet<String>,
 }
 
 fn valid(name: &str) -> bool {
@@ -90,7 +93,31 @@ fn requested(prompt: &str, prefix: char, id: &str) -> bool {
         .split_whitespace()
         .any(|w| w.trim_end_matches([',', '.']).strip_prefix(prefix) == Some(id))
 }
+// Words that look like an explicit extension, before knowing what is registered.
+pub fn tagged(prompt: &str) -> impl Iterator<Item = (char, &str)> {
+    prompt.split_whitespace().filter_map(|word| {
+        let word = word.trim_end_matches([',', '.']);
+        let prefix = word.chars().next().filter(|c| matches!(c, '@' | '$'))?;
+        let id = &word[1..];
+        (valid(id) && id.starts_with(char::is_alphabetic) && (prefix == '$' || id.contains('.')))
+            .then_some((prefix, id))
+    })
+}
 impl Registry {
+    // "$HOME" or "@name.surname" is ordinary text. Only a registered name is
+    // an instruction to use it, even if it is turned off or failed to start.
+    pub fn designated<'a>(&'a self, prompt: &'a str) -> impl Iterator<Item = (char, &'a str)> {
+        tagged(prompt).filter(|(prefix, id)| match prefix {
+            '$' => self.skills.contains_key(*id) || self.known_skills.contains(*id),
+            _ => {
+                self.tools.contains_key(*id)
+                    || self.known_servers.contains(*id)
+                    || id
+                        .split_once('.')
+                        .is_some_and(|(server, _)| self.known_servers.contains(server))
+            }
+        })
+    }
     pub fn check_selection(&self, id: &str, prompt: &str) -> Result<()> {
         self.instructions(id)?;
         if id == "vibdle-core" || (self.skills[id].manual && !requested(prompt, '$', id)) {
@@ -130,6 +157,7 @@ impl Registry {
                     continue;
                 }
                 let name = entry.file_name().to_string_lossy().into_owned();
+                reg.known_skills.insert(name.clone());
                 if let Err(e) = read_file(&entry.path().join("SKILL.md"), 65536)
                     .and_then(|raw| reg.skill(&name, &raw))
                 {
@@ -162,12 +190,18 @@ impl Registry {
             },
         );
         reg.server_count = servers.len();
+        reg.known_servers.extend(servers.keys().cloned());
         for (name, config) in servers {
             if let Err(error) = reg.connect(&name, &config) {
                 reg.warnings.push(format!("{name} · {error}"));
             }
         }
         for (id, entry) in managed::read(&reg.root)?.entries {
+            match entry.source {
+                Source::Skill { .. } => reg.known_skills.insert(id.clone()),
+                Source::Mcp { .. } => reg.known_servers.insert(id.clone()),
+                Source::Rest { .. } => reg.known_servers.insert(format!("rest.{id}")),
+            };
             if entry.mode == Mode::Off {
                 continue;
             }

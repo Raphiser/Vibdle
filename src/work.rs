@@ -221,9 +221,46 @@ fn mixed_plan_can_only_fall_back_for_inert_trailing_metadata() {
     assert!(!mixed_plan("본문\n{\"tasks\":[]}"));
 }
 
+// A plan lists objects that each describe a "task". Any other JSON, such as
+// the settings file or API example the user asked for, is the answer itself.
+fn resembles_plan(body: &str) -> bool {
+    static TASKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#""?tasks"?\s*:\s*\[\s*(?:\]|$|\{\s*(?:$|"?(?:task|scope|criteria|skill|tool|arguments)"?\s*:))"#)
+            .unwrap()
+    });
+    match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(fields)) => fields.get("tasks").is_some_and(|tasks| {
+            tasks.as_array().is_some_and(|jobs| {
+                jobs.is_empty()
+                    || jobs
+                        .iter()
+                        .any(|job| job.get("task").is_some() || job.get("tool").is_some())
+            })
+        }),
+        Ok(_) => false,
+        Err(_) => TASKS.is_match(body),
+    }
+}
+
+fn wants_json(instruction: &str) -> bool {
+    let text = instruction.to_lowercase();
+    ["json", "제이슨", "스키마", "코드", "api 예시", "설정 파일"]
+        .iter()
+        .any(|word| text.contains(word))
+}
+
+// When the user asked for JSON, an object that is not a valid plan is their
+// result. A valid plan still runs, and nothing invalid is ever executed.
+fn interpret(text: &str, instruction: &str) -> Result<Option<Plan>> {
+    match parse(text) {
+        Err(_) if wants_json(instruction) => Ok(None),
+        plan => plan,
+    }
+}
+
 fn parse(text: &str) -> Result<Option<Plan>> {
     let body = unfence(text);
-    if !body.starts_with('{') && !body.contains("\"tasks\"") {
+    if !resembles_plan(body) {
         return Ok(None);
     }
     let mut plan: Plan = serde_json::from_str(body).map_err(
@@ -276,25 +313,17 @@ fn verify(plan: Option<&Plan>, registry: &Registry, prompt: &str) -> Result<()> 
             return Err("도구 이름이 누락되었습니다.".into());
         }
     }
-    for word in prompt.split_whitespace() {
-        let id = word.trim_end_matches([',', '.']);
-        if matches!(id, "$vibdle-core" | "$rizz-core") {
+    for (prefix, name) in registry.designated(prompt) {
+        if name == "vibdle-core" {
             continue;
         }
-        if let Some(name) = id.strip_prefix('$')
-            && name.starts_with(char::is_alphabetic)
-            && name
-                .chars()
-                .all(|c| c.is_alphanumeric() || "-_.".contains(c))
-            && !jobs.iter().any(|j| j.skill.as_deref() == Some(name))
-        {
-            registry.instructions(name)?;
+        if prefix == '$' && !jobs.iter().any(|j| j.skill.as_deref() == Some(name)) {
+            registry.instructions(name).map_err(|_| {
+                format!("스킬 {name}을 사용할 수 없습니다. 사용 중지 여부와 형식을 확인하세요.")
+            })?;
             return Err(format!("요청한 스킬 {name}이 계획에서 누락되었습니다."));
         }
-        if let Some(name) = id.strip_prefix('@')
-            && name.contains('.')
-            && !jobs.iter().any(|j| j.tool.as_deref() == Some(name))
-        {
+        if prefix == '@' && !jobs.iter().any(|j| j.tool.as_deref() == Some(name)) {
             return Err(format!(
                 "요청한 도구 {name}이 계획에 없습니다. 등록 상태와 연결을 확인하세요."
             ));
@@ -527,7 +556,7 @@ impl Engine<'_> {
         let can_answer = self.guidance
             && mode == Mode::Auto
             && self.instruction.is_none()
-            && !instruction.contains(['@', '$'])
+            && reg.designated(instruction).next().is_none()
             && verify(None, &reg, instruction).is_ok();
         if can_answer {
             guidance::finish_instruction(&mut guide, history, prompt, self.profile == "local");
@@ -535,6 +564,10 @@ impl Engine<'_> {
         let mut body = match self.answer_body(&guide, history, prompt, false) {
             Ok(body) => body,
             Err(_) if can_answer => return self.answer(history, prompt, stream, emit),
+            // The planning guide, not the user's text, may be what does not fit.
+            Err(_) if self.payload("", &[], prompt, false).is_ok() => {
+                return Err("이 모델의 문맥 한도가 작아 작업 계획과 확장 목록을 함께 보낼 수 없습니다. 기본 모드로 답변을 받거나 더 긴 문맥을 지원하는 모델을 선택하세요.".into());
+            }
             Err(e) => return Err(e),
         };
         // Only simplify automatic planning after a local reasoning model
@@ -545,12 +578,13 @@ impl Engine<'_> {
         let initial = self.generate_answer(body, &mut |_| Ok(()))?;
         let text = initial["reply"].as_str().unwrap_or_default();
         if initial["truncated"] == true
-            && (text.trim_start().starts_with('{') || text.contains("\"tasks\""))
+            && !wants_json(instruction)
+            && (text.trim_start().starts_with('{') || resembles_plan(unfence(text)))
         {
             return Err("작업 계획이 잘려 실행하지 않았습니다. 토큰 한도를 높여 주세요.".into());
         }
         self.check()?;
-        let plan = parse(text);
+        let plan = interpret(text, instruction);
         let copied_example = matches!(&plan, Ok(Some(p)) if p.tasks.len() == 1
             && p.tasks[0].task == "구체적인 업무" && p.tasks[0].scope == "담당 범위"
             && p.tasks[0].criteria == "완료 조건"
@@ -787,6 +821,46 @@ mod tests {
         worker_report(&mut result);
         assert_eq!(result["status"], "BLOCKED");
         assert_eq!(result["reply"], "partial");
+    }
+    #[test]
+    fn requested_json_is_an_answer_and_never_runs() {
+        for (text, instruction) in [
+            (r#"{"name":"vibdle","port":8000}"#, "설정을 정리해 줘"),
+            (r#"{"tasks":["청소","정리"]}"#, "할 일을 적어 줘"),
+            ("{이름}님께 안내드립니다.", "문자 양식을 써 줘"),
+            (
+                "예시입니다.\n```json\n{\"tasks\": 3}\n```",
+                "예시를 보여 줘",
+            ),
+            (
+                r#"{"tasks":[{"task":"청소","due":"월요일"}]}"#,
+                "할 일을 JSON으로 만들어 줘",
+            ),
+        ] {
+            assert!(matches!(interpret(text, instruction), Ok(None)), "{text}");
+        }
+        // Without such a request an invalid plan is still reported, not shown.
+        assert!(interpret(r#"{"tasks":[{"task":"청소","due":"월요일"}]}"#, "청소해 줘").is_err());
+        assert!(
+            interpret(r#"{"tasks":[{"task":"청소"}]}"#, "JSON 문서를 검토해 줘")
+                .unwrap()
+                .is_some()
+        );
+    }
+    #[test]
+    fn only_registered_names_are_explicit_extensions() {
+        let registry = Registry::builtin().unwrap();
+        for prompt in [
+            "$HOME 변수를 설명해 줘",
+            "할인 $price 계산식을 알려 줘",
+            "@john.doe 에게 보낼 문구",
+            "메일은 kim@corp.example 입니다",
+        ] {
+            assert!(verify(None, &registry, prompt).is_ok(), "{prompt}");
+            assert!(registry.designated(prompt).next().is_none());
+        }
+        assert!(verify(None, &registry, "$brief 보고서").is_err());
+        assert!(verify(None, &registry, "$vibdle-core 보고서").is_ok());
     }
     #[test]
     fn only_complete_bounded_plans() {

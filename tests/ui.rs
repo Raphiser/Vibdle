@@ -3169,3 +3169,50 @@ fn web_limits_and_utf8_batch_boundaries_match_cli_without_prior_listing() {
     }
     server.join().unwrap();
 }
+
+#[test]
+fn a_context_rejection_shrinks_the_answer_once_and_reports_its_own_kind() {
+    let (ui, dir, listener) = tool_test();
+    let reject = |listener: &TcpListener, text: &str| {
+        let (mut out, _) = listener.accept().unwrap();
+        configure(&out);
+        let sent = Http::read(out.try_clone().unwrap()).json();
+        let body = json!({"error":{"message":text}}).to_string();
+        write!(
+            out,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        sent
+    };
+    thread::scope(|scope| {
+        let ask = || {
+            scope.spawn(|| {
+                ui.post(
+                    "/api/chat",
+                    json!({"model":"q","prompt":"hello there my friend","history":[]}),
+                )
+            })
+        };
+        let first = ask();
+        serve_catalog(&listener);
+        let text = "This model's maximum context length is 2000 tokens. However, you requested 9000 tokens (1200 in the messages, 7800 in the completion).";
+        assert!(reject(&listener, text)["max_tokens"].as_u64().unwrap() > 800);
+        extension_response(&listener, |request| {
+            assert_eq!(request.json()["max_tokens"], 800);
+            model_text("Hello")
+        });
+        assert_eq!(first.join().unwrap().json()["reply"], "Hello");
+        let second = ask();
+        reject(
+            &listener,
+            "maximum context length is 2000 tokens SENTINEL (2500 in the messages, 1 in the completion)",
+        );
+        let error = second.join().unwrap().json();
+        assert_eq!(error["errorKind"], "context", "{error}");
+        assert!(!error.to_string().contains("SENTINEL"));
+    });
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
+}
