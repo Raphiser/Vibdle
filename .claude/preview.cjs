@@ -35,12 +35,17 @@ child.once('error', () => {
   process.exit(1);
 });
 child.once('exit', (code) => process.exit(code ?? 1));
-createInterface({ input: child.stdout }).once('line', (url) => {
-  if (!/^http:\/\/127\.0\.0\.1:\d+\/$/.test(url)) throw new Error('Vibdle 실행 주소를 확인하세요.');
+createInterface({ input: child.stdout }).once('line', async (launch) => {
+  if (!/^http:\/\/127\.0\.0\.1:\d+\/\?key=[0-9a-f]{64}$/.test(launch)) throw new Error('Vibdle 실행 주소를 확인하세요.');
+  // 실행 주소는 한 번만 쓸 수 있다. 받은 쿠키를 전달해 미리보기를 여러 번 열 수 있게 한다.
+  const session = await fetch(launch, { redirect: 'manual' });
+  const url = new URL('/', launch).href;
+  const cookie = session.headers.get('set-cookie');
+  if (session.status !== 303 || !cookie) throw new Error('Vibdle 실행 주소를 확인하세요.');
   const server = http.createServer((req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     if (req.url === '/' && ['GET', 'HEAD'].includes(req.method)) {
-      return res.writeHead(302, { Location: url }).end();
+      return res.writeHead(302, { Location: url, 'Set-Cookie': cookie }).end();
     }
     // Local은 실제 모델 서버 없이 목록 조회와 기본 대화를 확인할 수 있다.
     if (profile === 'local' && req.method === 'GET' && req.url === '/v1/models') {

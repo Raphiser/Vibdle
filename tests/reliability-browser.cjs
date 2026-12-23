@@ -17,6 +17,7 @@ const longDraft = draft + '\n\n' + Array.from({length:12}, (_, i) => '안내 항
 const corrected = '오늘의 행사 안내\n팀 회의는 오후 3시입니다.\n교육은 오후 4시입니다.';
 let multi = true, repair = false;
 const assert = require('node:assert/strict');
+const { launch } = require('./launch.cjs');
 const shots = 'output/playwright/reliability';
 fs.mkdirSync(shots, { recursive: true });
 const saved = () => JSON.parse(fs.readFileSync(db)).chats[0].chat;
@@ -72,7 +73,7 @@ const mock = http.createServer(async (req, res) => {
   const child = spawn('dist/vibdle-local', ['local', 'ui'], { env, stdio: ['ignore', 'pipe', 'inherit'] });
   let browser;
   try {
-    const url = (await once(child.stdout, 'data'))[0].toString().trim();
+    const { url, cookie } = await launch((await once(child.stdout, 'data'))[0]);
     browser = await chromium.launch({ channel: process.env.VIBDLE_TEST_BROWSER || 'chrome' });
     const ready = (p) =>
       p.waitForFunction(() => !!status && connectionState() === 'ready' && !harnessBusy && !catalogLoading);
@@ -84,6 +85,7 @@ const mock = http.createServer(async (req, res) => {
         timezoneId: 'Asia/Seoul',
         viewport: { width: 1280, height: 935 },
       });
+      await p.context().addCookies([cookie]);
       p.setDefaultTimeout(8000);
       p.on('pageerror', (e) => errors.push(e.message));
       p.on('download', (d) => downloads.push(d));

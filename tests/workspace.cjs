@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
+const { launch } = require('./launch.cjs');
 const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'vibdle-workspace-'));
 const shots = 'output/playwright/workspace';
 fs.mkdirSync(shots, { recursive: true });
@@ -386,8 +387,8 @@ async function app(profile, saved, multiple = false) {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   children.push(child);
-  const url = (await once(child.stdout, 'data'))[0].toString().trim();
-  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  const { url, cookie } = await launch((await once(child.stdout, 'data'))[0]);
+  await page.context().addCookies([cookie]);
   return url;
 }
 const btn = (name) => page.getByRole('button', { name, exact: true });

@@ -13,6 +13,7 @@ const { chromium } = require('playwright'),
   os = require('node:os'),
   path = require('node:path');
 const connectOpenRouter = require('./connect-openrouter.cjs');
+const { launch } = require('./launch.cjs');
 const external = Boolean(process.env.VIBDLE_QA_WEB_PORT);
 const port = Number(process.env.VIBDLE_QA_WEB_PORT || process.env.VIBDLE_QA_PORT);
 if (external)
@@ -78,7 +79,8 @@ async function run() {
     : (await (await fetch(base + '/models', { redirect: 'error' })).json()).data[0].id;
   console.log('Artifacts', out);
   console.log('live', model);
-  let url = 'http://127.0.0.1:' + port + '/';
+  // VIBDLE_QA_WEB_KEY is the part after ?key= in the address the server printed.
+  let address = 'http://127.0.0.1:' + port + '/?key=' + process.env.VIBDLE_QA_WEB_KEY;
   if (!external) {
     child = spawn('dist/vibdle-local', ['local', 'ui'], {
       env: {
@@ -91,10 +93,12 @@ async function run() {
       },
       stdio: ['ignore', 'pipe', 'inherit'],
     });
-    url = (await once(child.stdout, 'data'))[0].toString().trim();
+    address = (await once(child.stdout, 'data'))[0];
   }
+  const { url, cookie } = await launch(address);
   browser = await chromium.launch({ channel: 'chrome' });
   const page = await browser.newPage({ viewport: { width: 1366, height: 840 } });
+  await page.context().addCookies([cookie]);
   page.setDefaultTimeout(10000);
   if (external) {
     await page.addInitScript((id) => sessionStorage.setItem('vibdle.model.openrouter', id), model);

@@ -34,6 +34,8 @@ struct Ui {
     host: String,
     origin: String,
     token: String,
+    launch: String,
+    cookie: String,
 }
 
 impl Ui {
@@ -47,6 +49,8 @@ impl Ui {
             host: String::new(),
             origin: String::new(),
             token: String::new(),
+            launch: String::new(),
+            cookie: String::new(),
         };
         let mut stdout = BufReader::new(ui.child.stdout.take().unwrap());
         let (send, recv) = mpsc::channel();
@@ -56,11 +60,21 @@ impl Ui {
             let _ = send.send(line);
         });
         let url = recv.recv_timeout(TIMEOUT).expect("UI startup URL");
-        ui.origin = url.trim().strip_suffix('/').unwrap().to_owned();
+        let (origin, key) = url.trim().split_once("/?key=").unwrap();
+        assert!(key.len() >= 32);
+        ui.origin = origin.to_owned();
+        ui.launch = format!("/?key={key}");
         ui.host = ui.origin.strip_prefix("http://").unwrap().to_owned();
         let port = ui.host.strip_prefix("127.0.0.1:").unwrap();
         assert!(port.parse::<u16>().unwrap() > 0);
-        let page = ui.raw(&format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", ui.host));
+        let entry = ui.page(&ui.launch, "");
+        assert_eq!(entry.status(), 303, "{}", entry.text());
+        assert_eq!(entry.headers["location"], "/");
+        let (cookie, flags) = entry.headers["set-cookie"].split_once(';').unwrap();
+        assert!(flags.contains("HttpOnly") && flags.contains("SameSite=Strict"));
+        assert!(!cookie.contains(key));
+        ui.cookie = cookie.to_owned();
+        let page = ui.page("/", &ui.cookie);
         assert_eq!(page.status(), 200);
         assert!(!page.text().contains("__VIBDLE_TOKEN__"));
         ui.token = page
@@ -70,8 +84,15 @@ impl Ui {
             .map(|(token, _)| token.to_owned())
             .expect("UI session token");
         assert!(ui.token.len() >= 32);
-        assert!(!url.contains(&ui.token));
+        assert!(!url.contains(&ui.token) && !ui.cookie.contains(&ui.token));
         ui
+    }
+
+    fn page(&self, path: &str, cookie: &str) -> Http {
+        self.raw(&format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nCookie: other=1; {cookie}\r\n\r\n",
+            self.host
+        ))
     }
 
     fn raw(&self, request: &str) -> Http {
@@ -196,7 +217,33 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
         ui.raw("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").status(),
         403
     );
-    let page = ui.raw(&format!("GET / HTTP/1.1\r\n{base}\r\n"));
+    // Another local user can reach the port, but never the page or its token.
+    for (path, cookie) in [
+        ("/", ""),
+        ("/index.html", ""),
+        ("/", second_ui.cookie.as_str()),
+        (ui.launch.as_str(), ""),
+        ("/?key=", ""),
+        ("/?key=wrong", ""),
+    ] {
+        let page = ui.page(path, cookie);
+        assert_eq!(page.status(), 403, "{path}");
+        assert!(!page.text().contains(&ui.token));
+        assert!(!page.headers.contains_key("set-cookie"));
+    }
+    // The browser that is already connected may reload or reopen the address.
+    let again = ui.page(&ui.launch, &ui.cookie);
+    assert_eq!(
+        (again.status(), again.headers["location"].as_str()),
+        (303, "/")
+    );
+    assert_eq!(
+        second_ui
+            .page("/", &format!("{}; {}", ui.cookie, second_ui.cookie))
+            .status(),
+        200
+    );
+    let page = ui.page("/", &ui.cookie);
     assert_eq!(page.headers["cache-control"], "no-store");
     assert_eq!(page.headers["x-dns-prefetch-control"], "off");
     assert!(

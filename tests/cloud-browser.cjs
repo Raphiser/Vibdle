@@ -1,5 +1,6 @@
 // Exercise real local key management and mock all provider traffic.
 const assert = require('node:assert/strict');
+const { launch } = require('./launch.cjs');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createInterface } = require('node:readline');
@@ -54,12 +55,13 @@ async function check(browser, restored = false) {
   const lines = createInterface({ input: child.stdout });
   let page;
   try {
-    const [url] = await Promise.race([
+    const [address] = await Promise.race([
       once(lines, 'line', { signal: AbortSignal.timeout(15000) }),
       exit.then(([code]) => { throw Error('Vibdle API exited before startup, code ' + code); }),
     ]);
-    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    const { url, cookie } = await launch(address);
     page = await browser.newPage({ viewport: { width: 1200, height: 820 }, locale: 'ko-KR', serviceWorkers: 'block' });
+    await page.context().addCookies([cookie]);
     page.on('pageerror', (e) => errors.push(e.message));
     page.setDefaultTimeout(15000);
     const q = (s) => page.locator(s);

@@ -106,7 +106,7 @@ try {
     $address = ''
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         $line = Get-Content -LiteralPath $stdout -TotalCount 1 -ErrorAction SilentlyContinue
-        if ($line -match '^http://127\.0\.0\.1:\d+/$') {
+        if ($line -match '^http://127\.0\.0\.1:\d+/\?key=[0-9a-f]{64}$') {
             $address = $line
             break
         }
@@ -117,7 +117,8 @@ try {
         Start-Sleep -Milliseconds 250
     }
     if (-not $address) { throw 'The installed UI did not start.' }
-    $page = Invoke-WebRequest -Uri $address -NoProxy -TimeoutSec 10
+    $page = Invoke-WebRequest -Uri $address -SessionVariable browser -NoProxy -TimeoutSec 10
+    $address = $address.Split('?')[0]
     $token = [regex]::Match($page.Content, 'name="vibdle-token" content="([0-9a-f]{64})"')
     if (-not $token.Success -or $page.Content -notmatch '<title>Vibdle by Raphiser') {
         throw 'Unable to load the embedded Vibdle UI.'

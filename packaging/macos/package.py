@@ -105,9 +105,12 @@ def smoke(profile, archive):
                     selector.register(child.stdout, selectors.EVENT_READ)
                     check(selector.select(15), f"{profile}: startup timed out")
                 url = child.stdout.readline().decode().strip()
-                check(re.fullmatch(r"http://127\.0\.0\.1:\d+/", url), f"{profile}: invalid UI address")
-                client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                check(re.fullmatch(r"http://127\.0\.0\.1:\d+/\?key=[0-9a-f]{64}", url),
+                      f"{profile}: invalid UI address")
+                client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                     urllib.request.HTTPCookieProcessor())
                 page = client.open(url, timeout=5).read().decode()
+                url = url.partition("?")[0]
                 token = re.search(r'name="vibdle-token" content="([0-9a-f]{64})"', page)
                 check(token, f"{profile}: missing UI session")
                 req = urllib.request.Request(url + "api/status", headers={"X-Vibdle-Token": token.group(1)})

@@ -266,9 +266,8 @@ struct Server {
     approvals: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<bool>>>,
     profile: Profile,
     name: String,
-    host: String,
-    origin: String,
-    token: String,
+    session: http::Session,
+    launch: Mutex<String>,
     html: Vec<u8>,
     batch: Mutex<AgentBatch>,
     upstream: Slots,
@@ -422,8 +421,35 @@ impl Server {
             .ok_or_else(|| Error::message(503, "요청이 많습니다. 잠시 후 다시 시도하세요."))
     }
 
+    // Each launch address works once. A new one is shown in the terminal so the
+    // user can still move to another browser.
+    fn sign_in(&self, key: &str, signed_in: bool) -> Response {
+        if signed_in {
+            return Response::start_session(None);
+        }
+        let mut launch = self.launch.lock().unwrap();
+        if !http::matches_token(key.as_bytes(), launch.as_bytes()) {
+            return Response::locked();
+        }
+        let Ok(next) = secret() else {
+            return Response::locked();
+        };
+        *launch = next;
+        eprintln!(
+            "브라우저를 연결했습니다. 다른 브라우저에서 열 때 쓸 주소: {}/?key={launch}",
+            self.session.origin
+        );
+        Response::start_session(Some(&self.session))
+    }
+
     fn route(&self, request: Request) -> Result<Response> {
         let json = match (request.method, request.path.as_str()) {
+            (Method::Get, path) if path.starts_with("/?key=") => {
+                return Ok(self.sign_in(&path["/?key=".len()..], request.signed_in));
+            }
+            (Method::Get, "/" | "/index.html") if !request.signed_in => {
+                return Ok(Response::locked());
+            }
             (Method::Get, "/" | "/index.html") => {
                 return Ok(Response::content(
                     "text/html; charset=utf-8",
@@ -1344,6 +1370,16 @@ fn open_browser(_url: &str) -> bool {
     false
 }
 
+fn secret() -> crate::Result<String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|_| "UI 세션 초기화 실패")?;
+    let mut text = String::with_capacity(random.len() * 2);
+    for byte in random {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    Ok(text)
+}
+
 pub fn serve(profile: &str, open: bool) -> crate::Result<()> {
     let profile = Profile::open(profile)?;
     let name = match &profile {
@@ -1353,31 +1389,33 @@ pub fn serve(profile: &str, open: bool) -> crate::Result<()> {
     }
     .to_owned();
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "UI 포트 열기 실패")?;
-    let host = socket
-        .local_addr()
-        .map_err(|_| "UI 주소 확인 실패")?
-        .to_string();
+    let address = socket.local_addr().map_err(|_| "UI 주소 확인 실패")?;
+    let (host, port) = (address.to_string(), address.port());
     let origin = format!("http://{host}");
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_| "UI 세션 초기화 실패")?;
-    let mut token = String::with_capacity(random.len() * 2);
-    for byte in random {
-        write!(token, "{byte:02x}").unwrap();
-    }
+    let token = secret()?;
     let html = HTML.replace("__VIBDLE_TOKEN__", &token).into_bytes();
     let server = Arc::new(Server {
         requests: requests::Requests::default(),
         approvals: Mutex::default(),
         name,
         profile,
-        host,
-        origin,
-        token,
+        session: http::Session {
+            cookie_name: format!("vibdle-{port}"),
+            host,
+            origin,
+            token,
+            cookie: secret()?,
+        },
+        launch: Mutex::new(secret()?),
         html,
         batch: Mutex::new(AgentBatch::default()),
         upstream: Slots::new(8),
     });
-    let url = format!("{}/", server.origin);
+    let url = format!(
+        "{}/?key={}",
+        server.session.origin,
+        server.launch.lock().unwrap()
+    );
     println!("{url}");
     io::stdout().flush().map_err(|_| "UI 주소 출력 실패")?;
     if open && !open_browser(&url) {
@@ -1393,7 +1431,7 @@ pub fn serve(profile: &str, open: bool) -> crate::Result<()> {
         let server = Arc::clone(&server);
         let _ = thread::Builder::new().spawn(move || {
             let _slot = slot;
-            let response = Request::read(&mut stream, &server.host, &server.origin, &server.token);
+            let response = Request::read(&mut stream, &server.session);
             match response {
                 Ok(request)
                     if request.method == Method::Post

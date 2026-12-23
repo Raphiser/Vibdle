@@ -225,7 +225,7 @@ fn mixed_plan_can_only_fall_back_for_inert_trailing_metadata() {
 // the settings file or API example the user asked for, is the answer itself.
 fn resembles_plan(body: &str) -> bool {
     static TASKS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-        regex::Regex::new(r#""?tasks"?\s*:\s*\[\s*(?:\]|$|\{\s*(?:$|"?(?:task|scope|criteria|skill|tool|arguments)"?\s*:))"#)
+        regex::Regex::new(r#"^\{\s*"(?:reason|tasks)"|"tasks"\s*:\s*(?:$|\[\s*(?:\]|$|\{\s*(?:$|"?(?:task|scope|criteria|skill|tool|arguments)"?\s*:)))"#)
             .unwrap()
     });
     match serde_json::from_str::<Value>(body) {
@@ -838,6 +838,13 @@ mod tests {
             ),
         ] {
             assert!(matches!(interpret(text, instruction), Ok(None)), "{text}");
+        }
+        for broken in [
+            r#"{"tasks":"#,
+            r#"{"reason":"나눕니다","ta"#,
+            r#"{"tasks":[{"task":"#,
+        ] {
+            assert!(interpret(broken, "청소해 줘").is_err(), "{broken}");
         }
         // Without such a request an invalid plan is still reported, not shown.
         assert!(interpret(r#"{"tasks":[{"task":"청소","due":"월요일"}]}"#, "청소해 줘").is_err());

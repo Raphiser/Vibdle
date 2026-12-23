@@ -1,5 +1,6 @@
 // Restart both the real server and the browser context. Only model calls are mocked.
 const assert = require('node:assert/strict');
+const { launch } = require('./launch.cjs');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { chromium } = require('playwright');
@@ -32,9 +33,9 @@ async function start(browser, profile, check) {
   });
   let p;
   try {
-    const url = (await once(child.stdout, 'data'))[0].toString().trim();
-    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    const { url, cookie } = await launch((await once(child.stdout, 'data'))[0]);
     p = await browser.newPage({ viewport: { width: 1200, height: 820 }, locale: 'ko-KR' });
+    await p.context().addCookies([cookie]);
     p.setDefaultTimeout(5000);
     p.on('pageerror', (e) => errors.push(e.message));
     const before = sends.length;
