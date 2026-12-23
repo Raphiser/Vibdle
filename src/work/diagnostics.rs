@@ -32,7 +32,7 @@ impl Report {
         }
     }
     fn environment(&mut self, profile: &str) -> bool {
-        let extensions = match Registry::load(profile) {
+        let extensions = match Registry::load(profile, &|| Ok(())) {
             Ok(reg) => {
                 let (skills, invalid, connected, servers, tools) = reg.diagnostics();
                 let missing = reg.warnings().len().saturating_sub(invalid);

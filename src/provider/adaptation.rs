@@ -98,6 +98,57 @@ pub(super) struct Model {
     simplify_planning: bool,
 }
 
+// Read a bounded error body only to classify it. It is never shown or stored.
+pub(super) fn rejection(response: impl Read) -> String {
+    let mut bytes = Vec::new();
+    if response.take(8192).read_to_end(&mut bytes).is_err() {
+        return String::new();
+    }
+    String::from_utf8_lossy(&bytes).to_ascii_lowercase()
+}
+
+pub(super) fn exceeds_context(text: &str) -> bool {
+    [
+        "maximum context length",
+        "context_length_exceeded",
+        "context length exceeded",
+        "context window",
+        "prompt is too long",
+        "input is too long",
+        "longer than the model's context",
+        "exceeds the available context",
+        "maximum input length",
+    ]
+    .iter()
+    .any(|term| text.contains(term))
+}
+
+// The server counted this exact prompt. When only the answer allowance is too
+// large, shrink it for this request instead of rejecting a prompt that fits.
+pub(super) fn fit_context(body: &mut Value, text: &str) -> bool {
+    static CONTEXT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"maximum context length (?:is|of) (\d+)").unwrap()
+    });
+    static INPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r"(\d+) (?:input tokens|(?:tokens )?in the (?:messages|prompt)|of text input)",
+        )
+        .unwrap()
+    });
+    let number = |pattern: &regex::Regex| pattern.captures(text)?[1].parse::<u64>().ok();
+    let (Some(context), Some(input)) = (number(&CONTEXT), number(&INPUT)) else {
+        return false;
+    };
+    let room = context.saturating_sub(input);
+    for name in ["max_tokens", "max_completion_tokens"] {
+        if room >= 256 && body[name].as_u64().is_some_and(|sent| sent > room) {
+            body[name] = json!(room);
+            return true;
+        }
+    }
+    false
+}
+
 impl Provider {
     fn preferences(&self, id: &str) -> Model {
         self.models
@@ -228,12 +279,7 @@ impl Provider {
     }
     // A pre-generation 400/422 can name an incompatible parameter. Never
     // retry transport failures, authentication failures, 429s or server errors.
-    pub(super) fn rejected_parameter(&self, body: &Value, response: impl Read) -> bool {
-        let mut bytes = Vec::new();
-        if response.take(8192).read_to_end(&mut bytes).is_err() {
-            return false;
-        }
-        let text = String::from_utf8_lossy(&bytes).to_ascii_lowercase();
+    pub(super) fn rejected_parameter(&self, body: &Value, text: &str) -> bool {
         // Only learn an explicit output ceiling. A context-window error
         // depends on this specific prompt and is not a per-model output cap.
         for name in ["max_tokens", "max_completion_tokens"] {
@@ -384,7 +430,7 @@ mod tests {
         }
         let mut body = make("optional", 3072);
         assert_eq!(body["reasoning"]["effort"], "none");
-        assert!(server.rejected_parameter(&body, "reasoning cannot be disabled".as_bytes()));
+        assert!(server.rejected_parameter(&body, "reasoning cannot be disabled"));
         server.adapt(&mut body);
         assert_eq!(body, json!({"model":"optional","max_tokens":3072}));
     }
@@ -398,13 +444,13 @@ mod tests {
             "maximum context length is 4096",
             "max_tokens must be <= 20000",
         ] {
-            assert!(!server.rejected_parameter(&body, other.as_bytes()));
+            assert!(!server.rejected_parameter(&body, other));
         }
         for error in [
             "max_tokens must be less than or equal to 4096.",
             "unknown field chat_template_kwargs",
         ] {
-            assert!(server.rejected_parameter(&body, error.as_bytes()));
+            assert!(server.rejected_parameter(&body, error));
         }
         server.adapt(&mut body);
         assert_eq!(body, json!({"model":"x","max_tokens":4096}));
@@ -422,7 +468,7 @@ mod tests {
             "stream_options not supported",
             "unsupported reasoning effort",
         ] {
-            assert!(a.rejected_parameter(&payload, text.as_bytes()));
+            assert!(a.rejected_parameter(&payload, text));
         }
         let mut body = payload.clone();
         a.adapt(&mut body);
@@ -436,7 +482,7 @@ mod tests {
         other["model"] = json!("other");
         a.adapt(&mut other);
         assert_eq!(other["max_tokens"], 1024);
-        assert!(!a.rejected_parameter(&payload, "unknown failure".as_bytes()));
+        assert!(!a.rejected_parameter(&payload, "unknown failure"));
         a.remember_proposals(
             "new",
             ProposalSettings {
@@ -446,5 +492,24 @@ mod tests {
         );
         assert!(!a.proposal_settings("other").lines);
         assert_eq!(b.proposal_settings("new").budget, 0);
+    }
+
+    #[test]
+    fn a_context_error_is_recognized_and_only_the_answer_allowance_shrinks() {
+        for text in [
+            "this model's maximum context length is 8192 tokens. however, you requested 9000 tokens (5000 in the messages, 4000 in the completion).",
+            "'max_tokens' or 'max_completion_tokens' is too large: 4000. this model's maximum context length is 8192 tokens and your request has 5000 input tokens (4000 > 8192 - 5000).",
+        ] {
+            assert!(exceeds_context(text));
+            let mut body = json!({"max_tokens":4000});
+            assert!(fit_context(&mut body, text));
+            assert_eq!(body["max_tokens"], 3192);
+            assert!(!fit_context(&mut body, text));
+        }
+        // A prompt that fills the context by itself is never retried.
+        let full =
+            "maximum context length is 8192 tokens (9000 in the messages, 10 in the completion)";
+        assert!(!fit_context(&mut json!({"max_tokens":4000}), full));
+        assert!(!exceeds_context("unsupported parameter stream_options"));
     }
 }

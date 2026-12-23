@@ -1,3 +1,19 @@
+// The reader of a pipe, such as `head`, may stop early. That is not a crash.
+macro_rules! println {
+    ($($text:tt)*) => { $crate::print_line(&format!($($text)*)) };
+}
+macro_rules! eprintln {
+    ($($text:tt)*) => { $crate::print_notice(&format!($($text)*)) };
+}
+fn print_line(text: &str) {
+    if writeln!(io::stdout().lock(), "{text}").is_err() {
+        std::process::exit(0);
+    }
+}
+fn print_notice(text: &str) {
+    let _ = writeln!(io::stderr().lock(), "{text}");
+}
+
 mod agents;
 mod app_env;
 #[cfg(feature = "cloud")]
@@ -6,6 +22,7 @@ mod completion;
 #[cfg(feature = "cloud")]
 mod credentials;
 mod extensions;
+mod failure;
 mod harness;
 mod language;
 mod mcp;
@@ -14,6 +31,7 @@ mod optimization;
 mod provider;
 mod routing;
 mod tokens;
+mod transport;
 mod ui;
 mod work;
 
@@ -29,23 +47,64 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
-fn input(label: &str) -> Result<String> {
-    eprint!("{label}");
-    io::stderr().flush().map_err(|_| "출력 실패")?;
+// None is the end of input, such as Ctrl+D. An empty line is not.
+fn input(label: &str) -> Result<Option<String>> {
+    let _ = write!(io::stderr(), "{label}").and_then(|_| io::stderr().flush());
     let mut line = String::new();
-    io::stdin().read_line(&mut line).map_err(|_| "입력 실패")?;
-    Ok(line.trim().to_owned())
+    let size = io::stdin()
+        .read_line(&mut line)
+        .map_err(|_| "입력을 읽지 못했습니다. UTF-8 텍스트인지 확인하세요.")?;
+    Ok((size > 0).then(|| line.trim().to_owned()))
 }
 
-fn usage() {
-    eprintln!("Vibdle by Raphiser · v{}", env!("CARGO_PKG_VERSION"));
-    eprintln!(
-        "Vibdle Local  |  vibdle [local] ui [--open] | models | chat MODEL | extensions | work MODEL 업무 | deep MODEL 업무 | ask MODEL 질문 | probe MODEL | diagnose MODEL | agents MODEL 작업1 작업2 ..."
+const EDITION: &str = if cfg!(feature = "cloud") {
+    "API"
+} else {
+    "Local"
+};
+const CHAT_HELP: &str = "명령 · /help 도움말 · /continue 끊긴 답변 이어쓰기 · /clear 새 대화 · /history 이전 대화 · /resume 번호 · /diagnose 종합 진단 · /probe 도구 진단 · /quit 종료";
+
+fn usage() -> String {
+    let mut text = format!(
+        "Vibdle by Raphiser · v{} · {EDITION}
+
+사용법
+  vibdle [local] ui [--open]        웹 화면 실행 (--open: 브라우저 자동 열기)
+  vibdle [local] 명령 [인수]        내부 모델 서버로 실행
+",
+        env!("CARGO_PKG_VERSION")
     );
-    #[cfg(feature = "cloud")]
-    eprintln!(
-        "Vibdle API  |  vibdle api [openrouter (첫 실행) | openai | anthropic] [ui [--open] | models | chat MODEL | extensions | work MODEL 업무 | deep MODEL 업무 | ask MODEL 질문 | probe MODEL | diagnose MODEL | agents MODEL 작업1 작업2 ...]"
+    if cfg!(feature = "cloud") {
+        text.push_str(
+            "  vibdle api [제공사] 명령 [인수]   Vibdle API로 실행. 제공사는 openrouter, openai, anthropic
+  vibdle api ui [--open]            Vibdle API 웹 화면 실행
+",
+        );
+    }
+    text.push_str(
+        "
+명령
+  models                            사용할 수 있는 모델 목록
+  chat [모델]                       대화. 대화 중 /help로 명령 확인
+  ask 모델 질문                     질문 하나에 답변
+  work 모델 업무                    필요한 도구와 스킬을 골라 업무 처리
+  deep 모델 업무                    결과를 다시 검토하며 처리
+  agents 모델 작업1 작업2 …         여러 작업을 동시에 처리 (최대 32개)
+  extensions                        등록된 스킬과 도구 확인
+  probe 모델                        도구 호출 확인
+  diagnose 모델                     모델 종합 진단
+  --help, --version                 도움말, 버전
+
+예시
+  vibdle ui --open
+  vibdle ask 모델ID \"회의 안내문을 써 줘\"
+
+환경 변수
+  VIBDLE_LOCAL_BASE_URL             내부 모델 서버 주소 (기본 http://127.0.0.1:8000/v1)
+  VIBDLE_MAX_TOKENS                 최대 출력 토큰
+  VIBDLE_CONFIG_DIR                 설정과 대화를 저장할 폴더 (기본 ~/.vibdle)",
     );
+    text
 }
 
 #[cfg(feature = "cloud")]
@@ -118,7 +177,12 @@ fn cloud_client(service: Cloud, list_only: bool) -> Result<Provider> {
 }
 
 fn run() -> Result<()> {
-    let mut args = env::args().skip(1).peekable();
+    let args = env::args_os()
+        .skip(1)
+        .map(|arg| arg.into_string())
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|_| "인수를 읽을 수 없습니다. UTF-8로 입력했는지 확인하세요.")?;
+    let mut args = args.into_iter().peekable();
     let connection = match args.peek().map(String::as_str) {
         Some("api" | "cloud") => {
             args.next();
@@ -149,14 +213,21 @@ fn run() -> Result<()> {
         return Err("폐쇄망 전용 빌드에서 외부 연결은 비활성화되어 있습니다.".into());
     }
     if matches!(command.as_str(), "--help" | "-h" | "help") {
-        usage();
+        println!("{}", usage());
+        return Ok(());
+    }
+    if matches!(command.as_str(), "--version" | "-V" | "version") {
+        println!("vibdle {} ({EDITION})", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
     if command == "mcp-stats" {
         return mcp::serve();
     }
     if command == "extensions" {
-        println!("{}", extensions::Registry::load(&profile)?.info());
+        println!(
+            "{}",
+            extensions::Registry::load(&profile, &|| Ok(()))?.info()
+        );
         return Ok(());
     }
     if command == "ui" {
@@ -171,8 +242,9 @@ fn run() -> Result<()> {
         command.as_str(),
         "chat" | "ask" | "work" | "deep" | "models" | "probe" | "diagnose" | "agents"
     ) {
-        usage();
-        return Err("알 수 없는 명령입니다.".into());
+        return Err(format!(
+            "알 수 없는 명령입니다: {command} · vibdle --help 로 사용법을 확인하세요."
+        ));
     }
     if matches!(
         command.as_str(),
@@ -244,12 +316,12 @@ fn run() -> Result<()> {
                     eprintln!("  {id}");
                 }
             }
-            let mut id = input("모델 ID > ")?;
+            let mut id = input("모델 ID > ")?.unwrap_or_default();
             if id == "/models" {
                 for name in models {
                     eprintln!("  {name}");
                 }
-                id = input("모델 ID > ")?;
+                id = input("모델 ID > ")?.unwrap_or_default();
             }
             id
         }
@@ -419,9 +491,7 @@ fn run() -> Result<()> {
             Ok(())
         }
         _ => {
-            eprintln!(
-                "대화 시작 · /diagnose 종합 진단 · /probe 도구 진단 · /clear 새 대화 · /quit 종료"
-            );
+            eprintln!("대화 시작 · /help 도움말 · /quit 또는 Ctrl+D 종료");
             let mut archive = io::stdin()
                 .is_terminal()
                 .then(ui::conversations::Terminal::default);
@@ -431,10 +501,14 @@ fn run() -> Result<()> {
                 );
             }
             let mut history = ui::conversations::TerminalHistory::default();
-            loop {
-                let prompt = input("나 > ")?;
+            while let Some(prompt) = input("나 > ")? {
                 match prompt.as_str() {
-                    "" | "/quit" => break,
+                    "" => continue,
+                    "/quit" | "/exit" => break,
+                    "/help" => {
+                        eprintln!("{CHAT_HELP}");
+                        continue;
+                    }
                     "/history" if archive.is_some() => {
                         if let Err(e) = archive.as_mut().unwrap().list(&profile) {
                             eprintln!("{e}");
@@ -467,6 +541,17 @@ fn run() -> Result<()> {
                         if let Err(e) = check() {
                             eprintln!("{e}");
                         }
+                        continue;
+                    }
+                    // A mistyped command must not be sent to the model. A path
+                    // or a sentence that starts with a slash is still a question.
+                    cmd if cmd != "/continue"
+                        && cmd.strip_prefix('/').is_some_and(|name| {
+                            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())
+                        }) =>
+                    {
+                        eprintln!("사용할 수 없는 명령입니다: {cmd} · 모델에 보내지 않았습니다.");
+                        eprintln!("{CHAT_HELP}");
                         continue;
                     }
                     _ => {}
@@ -525,8 +610,22 @@ fn run() -> Result<()> {
                         truncated,
                     )
                 } else {
-                    let (reply, assigned, truncated) =
-                        generate(&history.complete, &prompt, &model)?;
+                    let (reply, assigned, truncated) = match generate(
+                        &history.complete,
+                        &prompt,
+                        &model,
+                    ) {
+                        Ok(generated) => generated,
+                        // Scripts still stop with a failure exit code.
+                        Err(error) if archive.is_none() => return Err(error),
+                        Err(error) => {
+                            eprintln!("답변 실패 · {error}");
+                            eprintln!(
+                                "대화는 그대로입니다. 같은 질문을 다시 보내거나 /quit로 종료하세요."
+                            );
+                            continue;
+                        }
+                    };
                     println!("Vibdle · AI 생성 > {reply}");
                     (prompt, reply, assigned, truncated)
                 };

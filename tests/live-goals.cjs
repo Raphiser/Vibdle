@@ -2,13 +2,14 @@
 // OpenRouter or Local UI server. No credential access, tool approvals or API mocks.
 // --run-failures [--local] reads VIBDLE_QA_FAILURES from the strict replay report.
 // Optional VIBDLE_QA_ONLY points to a JSON subset of IDs for fresh retries.
-// VIBDLE_QA_WEB_PORT=... VIBDLE_QA_MODEL=... node tests/live-goals.cjs --run-48
+// VIBDLE_QA_WEB_PORT=... VIBDLE_QA_WEB_KEY=... VIBDLE_QA_MODEL=... node tests/live-goals.cjs --run-48
 const fs = require('node:fs'),
   assert = require('node:assert/strict'),
   { chromium } = require('playwright');
 const { checkGoal } = require('./goal-checks.cjs');
 const { diagnostics } = require('./goal-outcomes.cjs');
 const connectOpenRouter = require('./connect-openrouter.cjs');
+const { launch } = require('./launch.cjs');
 const rerun = process.argv[2] === '--run-failures';
 const local = process.argv.includes('--local');
 const suite = process.argv[2] === '--run-suite';
@@ -57,6 +58,8 @@ assert.equal(
   rerun ? (subset?.length ?? failed.length) : issues ? scope.length : suite ? 66 : 48
 );
 const url = 'http://127.0.0.1:' + port + '/';
+// VIBDLE_QA_WEB_KEY is the part after ?key= in the address the server printed.
+let session;
 const out = 'output/playwright/live/run-' + Date.now();
 fs.mkdirSync(out, { recursive: true });
 const write = (k, v) => fs.writeFileSync(out + '/' + k + '.json', JSON.stringify(v, null, 2));
@@ -117,6 +120,8 @@ async function test(browser, t, n) {
     info = (meta[id] = { steps: [], saved: false, issues: [] });
   const mobile = n % 7 === 3;
   const page = await browser.newPage({ viewport: mobile ? { width: 390, height: 844 } : { width: 1366, height: 840 } });
+  session ??= launch(url + '?key=' + process.env.VIBDLE_QA_WEB_KEY);
+  await page.context().addCookies([(await session).cookie]);
   page.setDefaultTimeout(18000);
   const q = (s) => page.locator(s);
   info.mobile = mobile;

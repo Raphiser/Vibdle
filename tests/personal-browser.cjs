@@ -1,6 +1,7 @@
 // Run after both builds with the same Chrome/Playwright setup as workspace.cjs.
 // Exercise actual restarts with fresh browser contexts and temporary profiles.
 const assert = require('node:assert/strict');
+const { launch } = require('./launch.cjs');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -26,8 +27,8 @@ async function run(browser, profile, test) {
   });
   const ctx = await browser.newContext({ locale: 'ko-KR', timezoneId: 'Asia/Seoul' });
   try {
-    const url = (await once(child.stdout, 'data'))[0].toString().trim();
-    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    const { url, cookie } = await launch((await once(child.stdout, 'data'))[0]);
+    await ctx.addCookies([cookie]);
     const p = await ctx.newPage();
     p.on('pageerror', (e) => errors.push(e.message));
     p.setDefaultTimeout(4000);

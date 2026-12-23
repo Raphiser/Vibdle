@@ -7,6 +7,12 @@ const cloudPolicies = {
   anthropic: ['https://www.anthropic.com/legal/commercial-terms', 'https://www.anthropic.com/legal/privacy'],
 };
 
+const cloudKeyPages = {
+  openrouter: 'https://openrouter.ai/settings/keys',
+  openai: 'https://platform.openai.com/api-keys',
+  anthropic: 'https://platform.claude.com/settings/keys',
+};
+
 // A saved key, a remembered model or a change in another tab is never permission
 // to contact a provider. This approval lives only in the current page.
 let cloudAccess = null;
@@ -100,6 +106,11 @@ function showKey() {
     return link;
   });
   disclosure.append(destination, age, links[0], ' · ', links[1]);
+  const issue = element('p', '키가 없나요? 제공사에 로그인한 뒤 발급받으세요. ', 'cloud-note');
+  const issuePage = element('a');
+  issuePage.target = '_blank';
+  issuePage.rel = 'noopener noreferrer';
+  issue.append(issuePage);
   const label = element('label');
   label.htmlFor = 'apiKey';
   const input = element('input');
@@ -131,10 +142,13 @@ function showKey() {
   });
   const clear = localButton(
     '등록한 키 지우기',
-    () => {
+    async () => {
       if (!selected) return;
-      if (selected.source === 'saved' && !confirm(keyStore + '에서 ' + selected.name + ' API 키를 지울까요?'))
+      const target = selected;
+      if (target.source === 'saved' &&
+          !(await askBeforeSend('API 키를 지울까요?', [keyStore + '에서 ' + target.name + ' API 키를 지워요.'], '지우기')))
         return;
+      if (selected !== target || !content.contains(form)) return;
       void apply('');
     },
     'Trash2',
@@ -147,6 +161,7 @@ function showKey() {
       b.disabled = keyUpdating;
     }
     age.hidden = selected?.id !== 'openrouter';
+    issue.hidden = !selected || selected.configured;
     host.hidden = note.hidden = disclosure.hidden = !selected;
     browse.hidden = provider !== 'openrouter' || selected?.id !== provider || selected.configured || !!input.value;
     browse.disabled = keyUpdating;
@@ -179,6 +194,8 @@ function showKey() {
       (router ? '조회 시 IP 주소가 전달돼요. API 키는 질문이나 진단을 요청할 때만 보내요. ' : '조회 시 IP 주소와 API 키가 전달돼요. ') +
       '질문을 보내면 ' + (router ? 'OpenRouter와 모델 제공사가 ' : selected.name + '에서 ') +
       '질문·이전 대화·첨부 내용·도구 결과를 처리할 수 있고 비용이 발생할 수 있어요.';
+    issuePage.href = cloudKeyPages[selected.id];
+    issuePage.textContent = cloudKeyPages[selected.id].replace('https://', '');
     links.forEach((link, i) => { link.href = cloudPolicies[selected.id][i]; });
     warning.hidden = !selected.readFailed;
     option.hidden = !keyStore || selected.source === 'saved' || useExisting;
@@ -224,6 +241,7 @@ function showKey() {
 
   async function apply(key) {
     if (!selected || keyUpdating || operation || confirming) return;
+    const target = selected.name;
     keyUpdating = true;
     input.value = '';
     error.hidden = true;
@@ -238,6 +256,21 @@ function showKey() {
       if (key !== '' && (data.provider !== selected.id || (reuse && data.keyRevision !== keyRevision)))
         throw apiError('다른 창에서 API 연결이 바뀌었어요. 연결 관리를 다시 열어 주세요.');
       cloudAccess = key === '' ? null : { provider: selected.id, keyRevision: data.keyRevision };
+      // A wrong key looks connected until the first question. Ask once, now.
+      let limit = '';
+      if (key) {
+        try {
+          const checked = await request('key/check', JSON.stringify({ keyRevision: data.keyRevision }));
+          if (checked.limitReached) limit = '이 키의 사용 한도를 다 썼어요. 제공사에서 한도를 확인하세요.';
+        } catch (failure) {
+          if (failure.kind === 'auth') {
+            rejectedKey = data.keyRevision;
+            await loadStatus(data);
+            throw apiError(target + '에서 이 키를 받아들이지 않았어요. 키를 끝까지 복사했는지, 폐기한 키가 아닌지 확인하세요.');
+          }
+          // A busy or unreachable check says nothing about the key itself.
+        }
+      }
       const current = content.contains(form);
       if (current) closeDialog();
       await loadStatus(data);
@@ -245,6 +278,8 @@ function showKey() {
         showModels();
       if (data.selectionError) {
         notifyUser(data.selectionError, true);
+      } else if (limit) {
+        notifyUser(limit, true);
       } else if (key === '') {
         notifyUser(
           selected.name +

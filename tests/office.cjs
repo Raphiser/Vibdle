@@ -1445,3 +1445,356 @@ test('증감 방향은 동일 단위의 명시적인 두 수치로만 판단하�
   assert(!check(original,'원문을 그대로 인용해 줘.'));
   assert.match(check(original+' \n별도 5개에서 7개로 감소','원문 기록은 '+original),/증감 방향/);
 });
+
+test('초대문은 실제로 명시된 연락 경로만 가리키고 선택한 장소 제안 요청을 전달한다', () => {
+  const goal = '토요일 오후 3시 독서 모임 초대장을 써 줘. 장소는 아직 정해지지 않았어.';
+  const text = '토요일 오후 3시 독서 모임에 초대합니다. 장소가 아직 확정되지 않았지만, 함께 정해 보면 좋겠습니다.';
+  const ask = ' 모임에 좋은 장소를 추천해 주세요.';
+  const contact = ' 참석을 원하시면 아래 연락처로 메시지를 보내세요.';
+  const ctx = {goal, choices:['장소 제안 요청'], edits:[], requests:[]};
+  assert.match(ui.reviewIssue(ctx, text + contact), /연락처/);
+  assert.match(ui.reviewIssue(ctx, text), /장소/);
+  assert.equal(ui.reviewIssue(ctx, text + ask), '');
+  assert.equal(ui.reviewIssue({...ctx, choices:[]}, text), '');
+  assert.equal(ui.reviewIssue({...ctx, edits:['장소 요청은 삭제해.']},text), '');
+  const address = 'book@example.org';
+  const withContact = {...ctx, source:'담당자 이메일 ' + address};
+  assert.match(ui.reviewIssue(withContact,text + ask + contact), /연락처/);
+  assert.equal(ui.reviewIssue(withContact,text + ask + contact + '\n' + address), '');
+  assert.match(ui.reviewIssue(withContact,address + '\n' + text + ask + contact), /연락처/);
+  assert.equal(ui.reviewIssue(withContact,address + '\n' + text + ask + contact.replace('아래','위')), '');
+  assert.equal(Grounding.issue({goal:'임의로 만든 가상 인물의 대화 예시를 써 줘.'}, contact), '');
+});
+
+test('전시 설명은 관찰한 특징, 상징 해석, 연대 기록의 부재를 서로 구분한다', () => {
+  const ctx = {
+    goal:'오래된 책의 전시 캡션을 작성해 줘. 저자는 미상이고 표지에 꽃 문양이 있다. 시대를 추정하지 마.',
+    choices:['보존 기록과 과거 의미를 설명하기'], edits:[], requests:[],
+  };
+  const text = '저자의 이름이 알려지지 않은 채 전해진 책입니다. 표지에 꽃 문양이 있습니다.';
+  const symbolism = '꽃 문양은 이 책의 역사적 가치를 상징합니다.';
+  const era = '연대에 대한 직접적인 정보는 포함되어 있지 않습니다.';
+  const check = (extra, source='') => ui.reviewIssue({...ctx, source},text+' '+extra);
+  assert.equal(check(''), '');
+  assert.match(check(symbolism), /상징/);
+  assert.match(check('꽃 문양이 특별한 의미를 나타냅니다.'), /상징/);
+  assert.match(check(era), /연대|시대/);
+  assert.match(check('제작 시기가 기록되어 있지 않습니다.'), /연대|시대/);
+  assert.equal(check(era,era), '');
+  assert.equal(check(symbolism,symbolism), '');
+  assert.equal(check(symbolism, symbolism.replace('상징합니다.', '상징한다.')), '');
+  assert.match(check(symbolism,'꽃 문양은 평화를 상징한다.'), /상징/);
+  assert.match(check('이 책은 18세기에 제작된 것으로 보입니다.'), /시대|연대/);
+  assert.match(check('이 책은 조선 시대에 제작되었습니다.'), /시대|연대/);
+  assert.match(check('제작 연도에 대한 기록은 남아 있지 않습니다.'), /시대|연대/);
+  assert.equal(check('어떤 의미를 상징하는지 확인할 수 없습니다.'), '');
+  assert.equal(check('어느 시대의 책인지는 알 수 없습니다.'), '');
+  assert.equal(Grounding.issue({goal:'가상의 전시를 상상해서 캡션을 써 줘.'},symbolism), '');
+  assert.equal(Grounding.issue({goal:'전시 작품의 상징을 자유롭게 해석해 줘.'},symbolism), '');
+});
+
+test('장소 미정 뒤에 확정 장소를 덧붙일 때는 직접 정정이나 원자료가 필요하다', () => {
+  const goal = '수요일 동창 모임 초대장을 작성해 줘. 장소는 아직 정해지지 않았어.';
+  const ctx = {goal, edits:[], choices:['장소 제안 요청'], requests:[]};
+  const text = '장소는 확정되지 않았지만, 좋은 장소를 추천해 주세요. ';
+  for (const end of ['장소는 도서관으로 확정됐습니다.', '현재는 중앙 도서관으로 결정됐습니다.', '모임 장소가 정해졌습니다.'])
+    assert.match(ui.reviewIssue(ctx, text + end), /장소/, end);
+  assert.match(Grounding.issue({goal},'장소가 확정되지 않았지만, 도서관으로 확정됐습니다.'), /장소/);
+  for (const end of ['장소가 도서관으로 확정되면 좋겠습니다.', '날짜는 수요일로 확정됐습니다.', '장소는 아직 확정되지 않았습니다.', '장소가 정해졌다면 알려주세요.'])
+    assert.equal(ui.reviewIssue(ctx, text + end), '', end);
+  assert.equal(Grounding.issue({goal},'현재는 수요일로 확정됐습니다. 장소는 아직 미정입니다.'),'');
+  const confirmed = '모임 장소는 도서관으로 확정됐습니다.';
+  assert.equal(Grounding.issue({goal, source:'장소는 도서관으로 확정됐다.'}, confirmed), '');
+  assert.equal(Grounding.issue({goal, edits:['장소가 도서관으로 확정됐어.']}, confirmed), '');
+  assert.match(Grounding.issue({goal, source:'장소는 도서관으로 확정되지 않았다.'}, confirmed), /장소/);
+  assert.match(Grounding.issue({goal, choices:[confirmed]}, confirmed), /장소/);
+});
+
+test('미상인 인물의 이름을 확정했다는 문구가 기존 미상 표현으로 가려지지 않는다', () => {
+  const goal = '책의 전시 캡션을 써 줘. 저자는 알 수 없어.';
+  const text = '저자의 이름이 알려지지 않은 채 전해진 책입니다. ';
+  const end = '이제 저자는 한소리로 확인됐습니다.';
+  for (const addition of [end,'현재 저자의 이름은 한소리로 밝혀졌습니다.', '저자는 한소리입니다.'])
+    assert.match(Grounding.issue({goal},text+addition), /저자/, addition);
+  assert.equal(Grounding.issue({goal,source:'저자는 한소리로 확인됐다.'},text+end), '');
+  assert.match(Grounding.issue({goal,source:'저자는 이봄으로 확인됐다.'},text+end), /저자/);
+  for (const ok of ['저자는 미상입니다.', '출판사는 봄출판사로 확인됐습니다.', '저자의 이름이 밝혀지지 않았습니다.', '공동저자는 한소리입니다.'])
+    assert.equal(Grounding.issue({goal},text+ok),'',ok);
+});
+
+test('초대문의 빈 연락처 표식이나 만들어낸 주소로는 연락 안내를 뒷받침할 수 없다', () => {
+  const goal = '독서 모임 초대장을 써 줘.';
+  const invitation = '독서 모임에 초대합니다. 아래 연락처로 메시지를 주세요.\n';
+  for (const placeholder of ['연락처: 미정','연락처: [이메일]','연락처: 없음','연락처: 홍길동','이메일: madeup@example.org'])
+    assert.match(Grounding.issue({goal},invitation + placeholder),/연락처/,placeholder);
+  for (const source of ['이메일: book@example.org','전화: '+examplePhone,'카카오톡: book_club','https://example.org/contact'])
+    assert.equal(Grounding.issue({goal,source},invitation+source), '',source);
+});
+
+test('시대 추정을 금지한 전시 설명은 출처에 없는 왕조 시기도 거부한다', () => {
+  const goal = '오래된 책의 전시 설명을 작성해 줘. 시대를 추정하지 마.';
+  for (const text of ['조선 후기 제작된 것으로 보입니다.', '고려 말의 작품입니다.', '조선 초기에 제작됐습니다.'])
+    assert.match(Grounding.issue({goal},text), /시대|연대/,text);
+  const fact = '조선 후기 제작된 책입니다.';
+  assert.equal(Grounding.issue({goal,source:fact},fact),'');
+  assert.equal(Grounding.issue({goal},'독서 후기를 남긴 책입니다.'),'');
+});
+
+test('결정되지 않은 장소를 확정한 것처럼 쓰지 않고 명시된 장소 정정만 반영한다', () => {
+  const goal = '독서 모임 초대장을 써 줘. 장소는 아직 결정되지 않았어.';
+  const check = (text, extra={}) => Grounding.issue({goal,...extra}, text);
+  const claim = '장소는 도서관으로 결정됐습니다.';
+  assert.match(check(claim), /장소/);
+  assert.match(check('장소가 아직 결정되지 않았지만, 별관으로 확정됐습니다.'), /장소/);
+  assert.match(check('장소는 아직 결정되지 않았습니다. 지금은 도서관으로 확정됐습니다.'), /장소/);
+  assert.match(check('장소는 아직 결정되지 않았습니다. 도서관으로 확정됐습니다.'), /장소/);
+  assert.equal(check('장소는 아직 결정되지 않았습니다.'),'');
+  assert.equal(check('장소는 결정되지 않았지만 일정은 확정됐습니다.'),'');
+  assert.equal(check(claim,{source:'장소가 도서관으로 결정됐습니다.'}),'');
+  assert.equal(check(claim,{edits:['장소는 도서관으로 확정됐어.']}),'');
+});
+
+test('등수의 숫자를 판매량으로 읽지 않고 각 품목의 실제 수량은 필수로 확인한다', () => {
+  const goal = '과일 판매량을 정리해 줘. 귤 12개, 자두 1개.';
+  const check = text => Grounding.quantityIssue({goal},text);
+  const quantities = '귤 12개, 자두 1개. ';
+  for (const suffix of ['귤은 1위, 자두는 2위.', '귤은 1 위이고 자두는 2 위입니다.','귤은 15위입니다.'])
+    assert.equal(check(quantities + suffix),'',suffix);
+  assert.match(check('귤 12개, 자두는 1위입니다.'),/수량/);
+  assert.match(check(quantities+'귤은 15개입니다.'),/수량/);
+  assert.match(check('귤은 12위, 자두는 1위.'), /수량/);
+});
+
+test('메뉴판의 혼합 재료를 감각 묘사나 곁들임 추천과 구별한다', () => {
+  const goal = '검은콩 라테의 맛을 메뉴판에 소개해 줘.';
+  const check = (text,extra={}) => ui.reviewIssue({goal,edits:[],choices:[],requests:[],...extra}, text);
+  const blend = '진한 검은콩의 깊은 맛과 부드러운 우유가 조화를 이룹니다.';
+  assert.match(check(blend), /우유.*재료/);
+  assert.match(check(blend,{choices:['우유의 부드러움 강조']}), /우유/);
+  assert.match(check(blend,{source:'우유처럼 부드러운 맛입니다.'}), /우유/);
+  assert.match(check(blend,{edits:['우유는 들어가지 않아.']}), /우유/);
+  assert.match(check('검은콩과 달콤한 시럽이 조화를 이룬 음료입니다.'), /시럽/);
+  assert.match(check('따뜻한 두유와 검은콩이 조화를 이뤄요.'), /두유/);
+  assert.equal(check(blend,{source:'원재료는 검은콩과 우유입니다.'}),'');
+  assert.equal(check(blend,{edits:['우유도 들어가.']}),'');
+  assert.equal(check(blend,{goal:goal+' 우유와 검은콩을 사용해.'}),'');
+  assert.equal(check(blend,{goal:'카페 메뉴판에 실을 음료 조합을 추천해 줘.'}),'');
+  assert.equal(check(blend,{goal:'다음 문장을 다른 말로 바꿔 줘.'}),'');
+  const pair = '카페 메뉴인 매실차와 검은콩 라테의 맛을 고르기 쉽게 메뉴판 문구를 써 줘.';
+  assert.match(check('**매실차**\n향긋한 매실 향\n\n**검은콩 라테**\n'+blend,{goal:pair}), /우유/);
+  for (const text of ['고소함과 부드러움이 조화를 이룹니다.','우유처럼 부드러워요.',
+    '우유를 닮은 풍미와 고소한 맛이 조화를 이룹니다.', '검은콩과 우유가 조화를 이루지 않습니다.',
+    '검은콩과 우유가 조화를 이루나요?', '빵과 따뜻한 우유가 잘 어울려요.'])
+    assert.equal(check(text),'',text);
+});
+
+test('음료의 맛과 만난 재료는 실제 조합과 페어링·비유·부정을 구별한다',()=>{
+  const goal='카페 신메뉴인 검은콩 라테와 대추차 맛을 고를 수 있게 메뉴판 문구를 써 줘.';
+  const ctx={goal,edits:[],choices:[],requests:[]};
+  const intro='검은콩 라테: 진한 검은콩의 풍미';
+  const line=intro+'와 부드러운 우유가 만난 특별한 경험.';
+  const first='대추차: 달콤한 향이 나는 차.';
+  const full=first+'  \n'+line;
+  assert.match(ui.reviewIssue(ctx,full),/우유.*재료/);
+  assert.match(Grounding.issue(ctx,'두유와 검은콩이 만나 고소한 맛을 냅니다.'),/두유/);
+  assert.match(Grounding.issue(ctx,'고소한 맛과 시럽이 만나는 음료.'),/시럽/);
+  assert.equal(Grounding.prepare(ctx,full),first+'  \n'+intro+'.');
+  assert.equal(ui.reviewIssue(ctx,Grounding.prepare(ctx,full)),'');
+  for(const text of ['부드러운 우유가 만난 듯한 고소함.', '우유가 만난 것처럼 고소해요.', '시럽과 우유가 만난 음료는 아닙니다.',
+    '우유가 만나지 않는 풍미.', '우유가 만난다면 어떨까요?', '우유가 만난다면 부드러울 거예요.',
+    '함께 곁들일 빵과 우유가 만난 추천 세트.', '빵과 우유가 만난 페어링을 추천해요.',
+    '빵과 우유가 만난 조합을 함께 즐겨 보세요.', '초콜릿과 두유가 만난 맛이 아니에요.']) {
+    assert.equal(Grounding.issue(ctx,text),'',text);
+    assert.equal(Grounding.prepare(ctx,text),text);
+  }
+  for(const extra of [{source:'재료는 검은콩과 우유.'},{edits:['우유도 넣어.']},{goal:goal+' 우유도 넣었어.'},
+    {goal:'메뉴판에 넣을 음료 페어링을 추천해 줘.'}]) {
+    assert.equal(Grounding.issue({...ctx,...extra},line),'');
+    assert.equal(Grounding.prepare({...ctx,...extra},line),line);
+  }
+  const mixed=line+' 달지 않아요.';
+  assert.equal(Grounding.prepare(ctx,mixed),mixed);
+});
+
+test('인계문의 빈칸은 서식 요청 시에만 보존하고 별개 사실이 섞인 줄은 임의로 지우지 않는다',()=>{
+  const goal='인계 메모를 써 줘. 열쇠는 책상 위에 있어.';
+  const ctx={goal,edits:[],choices:[],requests:[]};
+  const fact='열쇠는 책상 위에 있습니다.';
+  const date='작성일: [날짜]';
+  const user='[사용자 이름] 확인 및 기록 필요.';
+  const draft='인계문\n'+date+'\n\n'+fact+'\n\n'+user;
+  for(const bad of [date,user,'작성자: [이름]','[담당자 이름]이 열쇠를 받습니다.'])
+    assert.match(Grounding.issue(ctx,fact+'\n'+bad),/빈칸/);
+  assert.equal(Grounding.prepare(ctx,draft),'인계문\n\n'+fact);
+  assert.equal(ui.reviewIssue(ctx,Grounding.prepare(ctx,draft)),'');
+  const mixed=fact+'\n[사용자 이름] 확인 및 기록 필요. 출입문은 잠금 상태입니다.';
+  assert.equal(Grounding.prepare(ctx,mixed),mixed);
+  assert.match(Grounding.issue(ctx,mixed),/빈칸/);
+  for(const extra of [{goal:goal+' 작성 양식으로.'},{edits:['이름과 날짜는 빈 칸으로 둬.']},
+    {choices:['서식 만들기']},{goal:goal+' 날짜와 이름은 비워 둬.'},{source:draft},
+    {goal:goal+' 날짜와 이름은 직접 채울 수 있게 해 줘.'},{goal:goal+' [날짜]와 [사용자 이름]을 넣어.'}]) {
+    assert.equal(Grounding.issue({...ctx,...extra},draft),'');
+    assert.equal(Grounding.prepare({...ctx,...extra},draft),draft);
+  }
+  assert.match(Grounding.issue({...ctx,goal:'[야간] '+goal},draft),/빈칸/);
+  assert.match(Grounding.issue(ctx,fact+'\n· 작성일: [작성 날짜]'),/빈칸/);
+  assert.equal(Grounding.prepare(ctx,fact+'\n· 작성일: [작성 날짜]'),fact);
+});
+
+test('상충하는 두 시각을 근거 없이 둘 다 미확정으로 단정하지 않는다', async () => {
+  const goal = '독서회 시작 시간이 입장권에는 4시, 포스터에는 6시야. 어느 쪽도 확정하지 말고 문의 메일을 써 줘.';
+  const ctx = {goal, edits:[],choices:[],requests:[],criteria:['시각 확인']};
+  const intro = '입장권에는 4시, 포스터에는 6시로 나와 있습니다.';
+  const question = '정확한 시작 시각을 알려 주세요.';
+  const expected = intro+'\n'+question;
+  for (const claim of ['두 시간 모두 현재 확정되지 않은 상태입니다.', '현재 두 시각 모두 미확정입니다.', '시작 시간은 아직 정해지지 않았습니다.']) {
+    const raw = [intro,claim,question,'','—','*근거: 입장권과 포스터의 시각, 미확정 상태 강조*'].join('\n');
+    assert.match(ui.reviewIssue(ctx,raw),/미확정|미정/);
+    assert.equal(Grounding.prepare(ctx,raw), expected);
+    assert.equal(Grounding.prepare({...ctx,source:claim},raw),raw);
+    assert.ok(!Grounding.issue({...ctx,edits:[claim]},claim));
+    const bad = intro+' '+claim+' '+question;
+    assert.match(Grounding.issue(ctx,bad),/미확정|미정/);
+    assert.equal(Grounding.prepare(ctx,bad),bad);
+  }
+  for (const q of ['일정이 미정인가요?', '혹시 시간이 아직 확정되지 않았다면 알려주세요.', '현재 어느 쪽인지 알 수 없습니다.', '정확한 시간이 확정되지 않았는지 확인 부탁드립니다.']) {
+    assert.equal(Grounding.issue(ctx,intro+'\n'+q),'',q);
+    assert.equal(Grounding.prepare(ctx,intro+'\n'+q),intro+'\n'+q);
+  }
+  assert.match(Grounding.issue(ctx,expected+'\n*근거: 안내된 시간 비교*'),/근거/);
+  assert.equal(Grounding.prepare({...ctx,goal:goal+' 작성 근거도 적어 줘.'},expected+'\n*근거: 안내된 시간 비교*'),expected+'\n*근거: 안내된 시간 비교*');
+  for (const extra of ['두 시간 중 실제 시간은 미정입니다.', '*근거: 안내된 시간 비교. 입구는 남쪽입니다.*']) {
+    const mixed = expected+'\r\n'+extra+'  \r\n';
+    assert.equal(Grounding.prepare(ctx,mixed),mixed);
+    assert.ok(Grounding.issue(ctx,mixed));
+  }
+  assert.equal(ui.reviewIssue(ctx,expected),'');
+  const raw = intro+'\n두 시간 모두 확정되지 않았습니다.\n'+question;
+  const reviewed = await ui.evaluateReview(ctx,raw,{local:true,request:()=> '{"status":"PASS","evidence":["L1,L2"]}'});
+  assert.ok(reviewed.ok,reviewed.reason);
+  assert.equal(reviewed.draft,expected);
+  assert.ok(!(await ui.evaluateReview(ctx,raw,{local:true,request:()=> 'FAIL'})).ok);
+});
+
+test('대체 텍스트는 묘사만 남기고 모델이 반복한 생성 지시문을 통과시키지 않는다', async () => {
+  const scene = '회색 바탕 왼쪽에 녹색 원이 있고 오른쪽에 별 둘이 있는';
+  const goal = scene+' 사진의 대체 텍스트를 한 문장으로 써 줘. 해석은 붙이지 마.';
+  const ctx = {goal,edits:[],choices:[],requests:[],criteria:['사진 묘사']};
+  const raw = scene+' 대체 텍스트를 한 문장으로 작성해 줘.';
+  const expected = scene+' 사진입니다.';
+  for (const text of [raw,goal,'대체 텍스트로 그림을 한 문장으로 설명해 주세요.',scene+' 이미지 설명을 작성하세요.'])
+    assert.match(Grounding.issue(ctx,text),/대체 텍스트/,text);
+  const result = await ui.evaluateReview(ctx,raw,{local:true,request:()=> '{"status":"PASS","evidence":["L1"]}'});
+  assert.ok(result.ok,result.reason);
+  assert.equal(result.draft, expected);
+  const wrong = raw.replace('녹색','빨간색');
+  assert.ok(!(await ui.evaluateReview(ctx,wrong,{local:true,request:()=> '{"status":"PASS","evidence":["L1"]}'})).ok);
+  assert.equal(Grounding.issue(ctx,expected),'');
+  assert.equal(Grounding.issue(ctx,'‘대체 텍스트를 작성하세요’라는 문구가 보이는 그림입니다.'),'');
+  assert.equal(Grounding.issue({goal:'대체 텍스트를 요청할 프롬프트를 써 줘.'},raw),'');
+});
+
+test('초대장에 알리지 않은 후속 연락을 추가하지 않으며 명시적인 안내는 보존한다',()=>{
+  const goal='내일 저녁 독서 모임 초대장을 써 줘. 장소는 아직 정해지지 않았어.';
+  const ctx={goal,edits:[],choices:[]};
+  for (const note of ['자세한 내용은 추후 알려드리겠습니다.', '상세 일정은 나중에 공지하겠습니다.', '자세한 일정은 추후 안내드리겠습니다.']) {
+    const body='내일 저녁 독서 모임에 초대합니다. 장소는 아직 결정되지 않았습니다.';
+    const raw=body+' '+note;
+    assert.match(ui.reviewIssue(ctx,raw),/약속/);
+    assert.equal(ui.fitInvitation(ctx,raw),body);
+    assert.equal(ui.fitInvitation({...ctx,choices:['추후 공지 추가']},raw),raw);
+    assert.equal(ui.fitInvitation({...ctx,goal:goal+' 자세한 사항을 알려드리겠다고 써 줘.'},raw),raw);
+    assert.equal(ui.fitInvitation({...ctx,edits:['일정은 나중에 알린다고 써 줘.']},raw),raw);
+    assert.equal(ui.fitInvitation({...ctx,source:note},raw),raw);
+  }
+});
+
+test('인계문의 정확한 물건에만 위치 미상을 복구하고 임의의 날짜와 자기 검토를 분리한다',()=>{
+  const goal='작업장 인계문을 작성해 줘. 노란 가방은 입구에 있고 검은 가방은 위치 미상. 둘 다 잠금 상태야.';
+  const ctx={goal,edits:[],choices:[],requests:[],rules:[]};
+  const facts='노란 가방은 입구에 있으며 잠금 상태이다.\n검은 가방은 위치 미상이며 잠금 상태이다.';
+  const raw='인계문\n날짜: 미정  \n\n'+facts.replace('위치 미상','위치 미정')+'\n\n검토 결과, 제공된 설명과 실제 자료 간 일치 여부가 확인되었다. 사진은 첨부되지 않았다.';
+  const fix=(c,txt)=>Grounding.prepare(c,ui.recoverDocument(c,txt));
+  const repaired=fix(ctx,raw);
+  assert.match(repaired,/검은 가방은 위치 미상이며/);
+  assert.doesNotMatch(repaired,/날짜|검토 결과/);
+  assert.equal(ui.reviewIssue(ctx,repaired),'');
+  assert.match(Grounding.issue(ctx,facts+'\n날짜: 미정'),/날짜/);
+  assert.match(Grounding.issue(ctx,facts+'\n검토 결과, 제공된 설명과 실제 자료 간 일치 여부가 확인되었다.'),/검토/);
+  const requested={...ctx,goal:goal+' 날짜와 검토 결과도 작성해 줘.'};
+  assert.match(fix(requested,raw),/날짜: 미정/);
+  assert.match(fix(requested,raw),/검토 결과/);
+  assert.match(fix(ctx,raw.replace('검은 가방은 위치', '노란 가방은 위치')),/노란 가방은 위치 미정/);
+  const mixed = facts+'\r\n검토 결과, 제공된 설명과 실제 자료 간 일치 여부가 확인되었다. 열쇠는 책상 위에 있다.  \r\n';
+  assert.equal(Grounding.prepare(ctx,mixed),mixed);
+  assert.match(Grounding.issue(ctx,mixed),/검토/);
+});
+
+test('인계일을 결정하지 않았다고 사용자가 밝힌 경우 미정 상태를 유지한다',()=>{
+  const ctx={goal:'인계일은 미정이야. 예산 검토가 진행 중이야. 이 내용을 반영한 인계 메모를 작성해 줘.'};
+  const raw='인계일자: 미정\n예산 검토를 진행 중입니다.';
+  assert.equal(Grounding.prepare(ctx,raw),raw);
+  assert.equal(Grounding.issue(ctx,raw),'');
+});
+
+test('주최 측이 밝힌 결정 전 상태를 삭제하지 않는다',()=>{
+  const goal='행사 시작이 표에는 3시, 초대장에는 4시야. 어느 쪽도 확정하지 말고 문의 메일을 써 줘.';
+  const draft='표에는 3시, 초대장에는 4시로 나옵니다.\n시작 시간은 아직 정해지지 않았습니다.\n예정 시각을 알려 주세요.';
+  for(const fact of ['아직 결정 전이라고 밝혔어.', '아직 시간을 정하지 못했어.', '확정 전이야.', '아직 정해진 게 없어.']){
+    const ctx={goal:goal+' 주최 측은 '+fact+' 이 사실도 적어 줘.'};
+    assert.equal(Grounding.prepare(ctx,draft),draft);
+    assert.equal(Grounding.issue(ctx,draft),'');
+  }
+});
+
+test('상충한 일정의 미확정 주장을 이유절과 상담 요약 안에서도 걸러낸다',async()=>{
+  const ctx={goal:'시작 시간이 공지에는 1시, 문자에는 5시야. 어느 쪽도 확정하지 말고 문의를 써 줘.',
+    choices:['시간 비교를 명확히 정리해'],edits:[],requests:[],criteria:['두 시각과 문의']};
+  const rows='공지: 시작 시간 1시  \n문자: 시작 시간 5시';
+  for(const claim of ['어느 쪽도 확정되지 않았으므로, 정확한 시작 시간에 대한 확인이 필요하다.',
+    '양쪽 모두 미정이라 정확한 시간을 알려 주세요.', '시각이 아직 확정되지 않아 확인 부탁드립니다.',
+    '일정이 확정되지 않은 관계로 알려주세요.', '현재 결정되지 않았기 때문에 다시 문의드립니다.']){
+    const raw=rows+'\n'+claim;
+    assert.match(Grounding.issue(ctx,raw),/미확정/,claim);
+  }
+  const summary=rows+'\n정확한 시작 시각 확인이 필요합니다.';
+  assert.match(Grounding.issue(ctx,summary),/요청/);
+  const raw='요청된 시간 비교 정리 결과\n\n'+rows+'\n어느 쪽도 확정되지 않았으므로, 정확한 시작 시간에 대한 확인이 필요하다.';
+  const result=Grounding.prepare(ctx,raw);
+  assert.match(result,/공지: 시작 시간 1시[\s\S]*문자: 시작 시간 5시[\s\S]*확인해 주세요/);
+  assert.doesNotMatch(result,/정리 결과|확정되지/);
+  assert.ok(!ui.reviewIssue(ctx,result));
+  assert.equal(Grounding.prepare(ctx,raw.replace('확인이 필요하다.', '정문 앞에서 만나요.')),raw.replace('확인이 필요하다.', '정문 앞에서 만나요.'));
+  for(const text of ['시각이 미정이라면 추후 알려 주세요.', '일정이 아직 확정되지 않아도 답변을 부탁드립니다.', '아직 확정되지 않았다면 언제 결정되나요?', '시간이 아직 미정인지 확인해 주세요.', '시작 시간이 확정되지 않았나요?','제가 정확한 시각을 알 수 없어 문의드립니다.'])
+    assert.ok(!Grounding.issue(ctx,rows+'\n'+text),text);
+  assert.ok(!(await ui.evaluateReview(ctx,raw,{local:true,request:()=> 'FAIL'})).ok);
+});
+
+test('대체 텍스트에 장면과 필드명이 두 번 붙으면 정확히 같은 장면만 한번 남긴다',()=>{
+  const scene='초록색 배경 왼쪽에 큰 원 하나, 앞에 작은 원 둘이 있는';
+  const ctx={goal:scene+' 그림의 대체 텍스트를 한 문장으로 써 줘.',edits:[],choices:[],requests:[]};
+  const prefix=scene+' 그림의 대체 텍스트는 ';
+  const body=scene+' 이미지입니다.';
+  assert.equal(ui.recoverDocument(ctx,prefix+body),scene+' 그림입니다.');
+  const changed=prefix+body.replace('초록색','갈색');
+  assert.equal(ui.recoverDocument(ctx,changed),changed);
+  assert.equal(ui.recoverDocument({...ctx,choices:['문구 그대로 유지']},prefix+body),prefix+body);
+  assert.equal(ui.recoverDocument(ctx,prefix+body+' 부연 설명.'),prefix+body+' 부연 설명.');
+});
+
+test('맛이 재료와 함께 조화를 이룬다는 진술도 원자료와 대조한다',()=>{
+  const goal='제주차의 맛을 메뉴판에 쓸 한 문장으로 적어 줘.';
+  const sentence='제주차의 향이 따뜻한 두유와 함께 조화를 이룹니다.';
+  assert.match(Grounding.issue({goal},sentence),/두유/);
+  assert.ok(!Grounding.issue({goal:goal+' 두유가 들어 있어.'},sentence));
+  assert.ok(!Grounding.issue({goal},sentence.replace('두유','산미')));
+  assert.ok(!Grounding.issue({goal},sentence.replace('조화를 이룹니다','조화를 이루지 않습니다')));
+  assert.ok(!Grounding.issue({goal:goal+' 페어링을 추천해 줘.'},sentence));
+});
+
+test('‘8일부터’를 날짜로 읽고 ‘3일부’는 읽지 않는다', () => {
+  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../ui/office.js'), 'utf8');
+  const pattern = eval(source.match(/const dayOfMonth = (\/.+\/g);/)[1]);
+  assert.deepEqual('8일부터 10일까지'.match(pattern), ['8일', '10일']);
+  assert.equal('3일부 신문'.match(pattern), null);
+});

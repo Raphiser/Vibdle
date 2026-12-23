@@ -7,6 +7,7 @@ use crate::{
     Result,
     mcp::{Client, Config},
     model_state,
+    transport::Check,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,7 +71,12 @@ pub(crate) enum Server {
     Http { endpoint: Endpoint },
 }
 impl Server {
-    pub fn connect(&self, profile: &str) -> Result<Client> {
+    pub fn connect(
+        &self,
+        profile: &str,
+        env: &BTreeMap<String, String>,
+        check: &Check<'_>,
+    ) -> Result<Client> {
         match self {
             Self::Stdio { command, args } => {
                 if !Path::new(command).is_absolute()
@@ -79,14 +85,17 @@ impl Server {
                 {
                     return Err("MCP 실행 파일의 절대 경로와 인수를 확인하세요.".into());
                 }
-                Client::connect(&Config {
-                    command: command.clone(),
-                    args: args.clone(),
-                    allowed_tools: vec![],
-                    env: BTreeMap::new(),
-                })
+                Client::connect(
+                    &Config {
+                        command: command.clone(),
+                        args: args.clone(),
+                        allowed_tools: vec![],
+                        env: env.clone(),
+                    },
+                    check,
+                )
             }
-            Self::Http { endpoint } => Client::remote(endpoint.connect(profile)?),
+            Self::Http { endpoint } => Client::remote(endpoint.connect(profile)?, check),
         }
     }
 }
@@ -212,6 +221,7 @@ pub enum Change {
 }
 pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
     let root = model_state::profile_dir(profile)?;
+    let check: &Check<'_> = &|| Ok(());
     let Some(change) = change else {
         let store = read(&root)?;
         let mut view = json!(store);
@@ -228,7 +238,7 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
         Change::Parse { source } => return super::parse_import(source),
         Change::Import { endpoint } => {
             let conn = endpoint.connect(profile)?;
-            let raw = network::body(network::send(conn.request(reqwest::Method::GET))?, 65536)?;
+            let raw = network::body(conn.send(conn.request(reqwest::Method::GET), check)?, 65536)?;
             let source = match serde_json::from_str::<Value>(&raw) {
                 Ok(v) => v["source"]
                     .as_str()
@@ -241,13 +251,12 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
         Change::Test { endpoint } => {
             let conn = endpoint.connect(profile)?;
             let res = conn
-                .request(reqwest::Method::HEAD)
-                .send()
+                .probe(conn.request(reqwest::Method::HEAD), check)
                 .map_err(|_| "연결 실패")?;
             return Ok(json!({"status":res.status().as_u16()}));
         }
         Change::Discover { server } => {
-            let tools = server.connect(profile)?.list()?.into_iter()
+            let tools = server.connect(profile, &BTreeMap::new(), check)?.list(check)?.into_iter()
                 .filter(|t| t["name"].as_str().is_some_and(valid) && t["inputSchema"].is_object())
                 .map(|t| {
                     json!({

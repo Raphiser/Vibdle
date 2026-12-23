@@ -484,6 +484,34 @@ function questionSpec(ask) {
   return { title, kind: ask.kind, options, ask: true, noAuto: ask.kind === 'material' };
 }
 
+// Offer the step that can fix this failure first.
+function failureActions(entry) {
+  const text = entry.error || entry.partialError || '';
+  if (entry.responseStatus === 'cancelled') return ['다시 시도', '질문 수정'];
+  const server = status?.profile === 'openrouter' ? 'API 키 바꾸기' : '연결 설정';
+  const byKind = {
+    auth: [server, '다시 시도', '질문 수정'],
+    context: ['질문 수정', '새 대화 시작', '다른 모델 선택'],
+    settings: ['연결 설정', '질문 수정'],
+    credit: ['다른 모델 선택', '다시 시도', '질문 수정'],
+    request: ['다른 모델 선택', '질문 수정', '설정 열기'],
+    tool: ['질문 수정', '다시 시도', '설정 열기'],
+    approval: ['다시 시도', '질문 수정'],
+    plan: ['다시 시도', '질문 수정', '다른 모델 선택'],
+  };
+  for (const kind of ['rate', 'busy', 'timeout', 'server']) byKind[kind] = ['다시 시도', '다른 모델 선택', '질문 수정'];
+  for (const kind of ['refused', 'dns', 'tls', 'connection']) byKind[kind] = ['연결 확인', '다시 시도', '질문 수정'];
+  if (byKind[entry.errorKind]) return byKind[entry.errorKind];
+  // Saved by an earlier version, or raised in this window.
+  if (/HTTP (?:401|403)/.test(text))
+    return [status?.profile === 'openrouter' ? 'API 키 바꾸기' : '연결 설정', '다시 시도', '질문 수정'];
+  if (/HTTP (?:402|429)|시간 초과/.test(text)) return ['다시 시도', '다른 모델 선택', '질문 수정'];
+  if (/HTTP (?:400|404|422)/.test(text)) return ['다른 모델 선택', '질문 수정', '설정 열기'];
+  if (/연결 실패|연결이 끊|연결할 수 없|수신 실패|종료되어/.test(text)) return ['연결 확인', '다시 시도', '질문 수정'];
+  if (/입력 한도|문맥|너무 (?:길|깁)/.test(text)) return ['질문 수정', '새 대화 시작', '다른 모델 선택'];
+  return ['질문 수정', '다시 시도', '연결 확인', '설정 열기'];
+}
+
 function followUp(entry, chart) {
   if (entry.kind === 'template' && attachedFiles().length)
     return {
@@ -510,10 +538,10 @@ function followUp(entry, chart) {
         options: ['도구 없이 계속', '질문 수정', '설정 열기'],
       };
     }
-    const options = ['질문 수정', '연결 확인', '설정 열기'];
-    if (entry.kind !== 'agents' && !entry.plan && !entry.fileNames?.length && !entry.tools?.length)
-      options.splice(1, 0, '다시 시도');
-    return { title: '다음에 어떻게 할까요?', kind: 'failure', options };
+    const retry = entry.kind !== 'agents' && !entry.plan && !entry.fileNames?.length && !entry.tools?.length;
+    const options = failureActions(entry).filter((label) => label !== '다시 시도' || retry);
+    const title = entry.responseStatus === 'cancelled' ? '중단했어요. 이어서 무엇을 할까요?' : '다음에 어떻게 할까요?';
+    return { title, kind: 'failure', options };
   }
   if (entry.kind === 'agents') {
     return {
@@ -743,6 +771,10 @@ const localActions = new Set([
   '검토 내용 확인',
   '연결 확인',
   '설정 열기',
+  '연결 설정',
+  'API 키 바꾸기',
+  '다른 모델 선택',
+  '새 대화 시작',
 ]);
 function choiceLabels(spec, entry, chart) {
   const list = [...new Set(spec.options)].filter(
@@ -884,6 +916,10 @@ async function runChoice(choice, entry, chart) {
   if (label === '그래프로 보기' && chart) return showChart(chart);
   if (label === '설정 열기') return showSettings();
   if (label === '연결 확인') return connectionAction();
+  if (label === '연결 설정') return void showQuickConnect();
+  if (label === 'API 키 바꾸기') return showKey();
+  if (label === '다른 모델 선택') return showModels();
+  if (label === '새 대화 시작') return $('topNew').click();
   if (label === '질문 수정') {
     if (!$('prompt').value.trim()) restoreQuestion(entry);
     $('prompt').focus();

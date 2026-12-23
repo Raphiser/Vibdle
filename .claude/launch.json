@@ -1,0 +1,17 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "vibdle-local",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [".claude/preview.cjs", "local"],
+      "port": 8810
+    },
+    {
+      "name": "vibdle-api",
+      "runtimeExecutable": "node",
+      "runtimeArgs": [".claude/preview.cjs", "api"],
+      "port": 8811
+    }
+  ]
+}

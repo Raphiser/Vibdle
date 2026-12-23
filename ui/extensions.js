@@ -114,8 +114,8 @@ async function extensions(filter = 'all', notice = '') {
           select.className = 'push';
           select.onchange = () => { select.disabled = true; update({ action: 'mode', id: row.id, mode: select.value }); };
           top.append(select, extButton('편집', () => edit(row.kind, row), 'SquarePen'),
-            extButton('삭제', () => {
-              if (confirm(row.id + ' 등록을 삭제할까요?')) update({ action: 'remove', id: row.id });
+            extButton('삭제', async () => {
+              if (await askBeforeSend('등록을 삭제할까요?', [row.id + ' 등록을 지워요. 다시 쓰려면 새로 등록해야 해요.'], '삭제')) update({ action: 'remove', id: row.id });
             }, 'Trash2', 'ext-delete'));
         } else top.append(element('span', row.core ? '항상 적용' : extModes[row.mode], 'push ext-note'));
         card.append(top, element('p', row.detail));
@@ -343,6 +343,7 @@ function extensionForm(kind, old, revision, filter) {
 
 async function approveTools(frame) {
   const dialog = element('dialog', undefined, 'ext-confirm');
+  dialog.setAttribute('aria-label', '도구 실행 승인');
   const actions = element('div', undefined, 'ext-bar');
   const decline = extButton('취소', () => dialog.close('cancel'));
   actions.append(
@@ -351,7 +352,7 @@ async function approveTools(frame) {
   );
   dialog.append(
     element('h3', '도구 실행 승인'),
-    element('p', '아래 호출을 한 번씩 실행합니다. 취소하거나 2분이 지나면 전체 작업을 중단합니다.')
+    element('p', '아래 호출을 한 번씩 실행해요. 취소하거나 2분 안에 응답하지 않으면 전체 작업을 중단해요.')
   );
   dialog.append(element('strong', '승인할 작업 ' + frame.approval.length + '건'));
   for (const call of frame.approval) {
@@ -374,12 +375,39 @@ async function approveTools(frame) {
     if (!method || !call.description)
       dialog.append(element('p', '이 작업으로 무엇이 변경될지는 도구 제공자에게 확인하세요.'));
   }
-  dialog.append(actions);
+  const left = element('p', '', 'ext-note');
+  left.setAttribute('role', 'status');
+  let timers = [];
+  let extensions = 0;
+  function arm() {
+    timers.forEach(clearTimeout);
+    left.textContent = '';
+    timers = [
+      setTimeout(() => (left.textContent = '30초 뒤에 창이 닫혀요. 더 살펴보려면 시간 연장을 누르세요.'), 88000),
+      setTimeout(() => dialog.close('timeout'), 118000),
+    ];
+  }
+  const more = extButton('시간 연장', async () => {
+    more.disabled = true;
+    try {
+      await request('extensions/approval', JSON.stringify({ id: frame.approvalId, allow: false, extend: true }));
+      extensions++;
+      arm();
+      left.textContent = '2분 더 기다릴게요.';
+    } catch (e) {
+      left.textContent = e.message;
+    }
+    more.disabled = extensions >= 4;
+  });
+  decline.after(more);
+  dialog.append(left, actions);
   document.body.append(dialog);
   const allow = await new Promise((resolve) => {
-    const timer = setTimeout(() => dialog.close('cancel'), 119000);
+    arm();
     dialog.onclose = () => {
-      clearTimeout(timer);
+      timers.forEach(clearTimeout);
+      if (dialog.returnValue === 'timeout' && operation)
+        operation.stopMessage = '2분 동안 응답이 없어 도구를 실행하지 않았어요. 다시 요청하면 승인창이 다시 열려요.';
       resolve(dialog.returnValue === 'allow');
     };
     dialog.showModal();

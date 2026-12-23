@@ -2,6 +2,7 @@
 use crate::{
     Result,
     extensions::network::{self, Connection},
+    transport::Check,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,8 +12,9 @@ use std::{
     process::{Child, Command, Stdio},
     sync::mpsc,
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
+const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
 const VERSION: &str = "2025-11-25";
 const LIMIT: u64 = 1_048_576;
 
@@ -48,9 +50,21 @@ struct Local {
     child: Child,
     sender: mpsc::Sender<Frame>,
 }
+impl Local {
+    // Launchers such as npx start the real server as a child. Stop the whole
+    // group. The launcher is not reaped yet, so its group ID cannot be reused.
+    fn stop(&mut self) {
+        #[cfg(unix)]
+        if let Ok(group) = i32::try_from(self.child.id()) {
+            // The group was created for this child alone.
+            unsafe { libc::kill(-group, libc::SIGKILL) };
+        }
+        let _ = self.child.kill();
+    }
+}
 impl Drop for Local {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        self.stop();
         let _ = self.child.wait();
     }
 }
@@ -101,7 +115,7 @@ fn exchange(input: &mut impl BufRead, output: &mut impl Write, message: Value) -
 }
 
 impl Client {
-    pub fn connect(config: &Config) -> Result<Self> {
+    pub fn connect(config: &Config, check: &Check<'_>) -> Result<Self> {
         let mut cmd = Command::new(&config.command);
         cmd.args(&config.args).env_clear();
         for key in ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot"] {
@@ -109,6 +123,8 @@ impl Client {
                 cmd.env(key, v);
             }
         }
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd
             .envs(&config.env)
             .stdin(Stdio::piped())
@@ -130,21 +146,23 @@ impl Client {
                 }
             })
             .map_err(|_| "MCP 통신 초기화 실패")?;
-        Self::initialize(Transport::Local(local))
+        Self::initialize(Transport::Local(local), check)
     }
-    pub fn remote(connection: Connection) -> Result<Self> {
-        Self::initialize(Transport::Remote(Box::new(Remote {
+    pub fn remote(connection: Connection, check: &Check<'_>) -> Result<Self> {
+        let remote = Remote {
             connection,
             session: None,
             version: None,
-        })))
+        };
+        Self::initialize(Transport::Remote(Box::new(remote)), check)
     }
-    fn initialize(transport: Transport) -> Result<Self> {
+    fn initialize(transport: Transport, check: &Check<'_>) -> Result<Self> {
         let mut client = Self { transport, id: 0 };
         let hello = client.request(
             "initialize",
             json!({"protocolVersion":VERSION,"capabilities":{},
             "clientInfo":{"name":"Vibdle","version":env!("CARGO_PKG_VERSION")}}),
+            check,
         )?;
         if !matches!(
             hello["protocolVersion"].as_str(),
@@ -156,13 +174,16 @@ impl Client {
         if let Transport::Remote(remote) = &mut client.transport {
             remote.version = hello["protocolVersion"].as_str().map(str::to_owned);
         }
-        client.transmit(json!({"jsonrpc":"2.0","method":"notifications/initialized"}))?;
+        client.transmit(
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            check,
+        )?;
         Ok(client)
     }
-    fn transmit(&mut self, message: Value) -> Result<Value> {
+    fn transmit(&mut self, message: Value, check: &Check<'_>) -> Result<Value> {
         let local = match &mut self.transport {
             Transport::Local(local) => local,
-            Transport::Remote(remote) => return remote.exchange(message),
+            Transport::Remote(remote) => return remote.exchange(message, check),
         };
         let (tx, rx) = mpsc::channel();
         local
@@ -172,20 +193,37 @@ impl Client {
                 response: tx,
             })
             .map_err(|_| "MCP 연결 종료")?;
-        rx.recv_timeout(Duration::from_secs(20)).map_err(|_| {
-            let _ = local.child.kill();
-            "MCP 응답 시간 초과 · 자동 재시도 안 함".to_owned()
-        })?
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(reply) => return reply,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err("MCP 연결 종료".into()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    let result = if Instant::now() >= deadline {
+                        Err("MCP 응답 시간 초과 · 자동 재시도 안 함".to_owned())
+                    } else {
+                        check()
+                    };
+                    if let Err(error) = result {
+                        local.stop();
+                        return Err(error);
+                    }
+                }
+            }
+        }
     }
-    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+    fn request(&mut self, method: &str, params: Value, check: &Check<'_>) -> Result<Value> {
         self.id += 1;
-        self.transmit(json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}))
+        self.transmit(
+            json!({"jsonrpc":"2.0","id":self.id,"method":method,"params":params}),
+            check,
+        )
     }
-    pub fn list(&mut self) -> Result<Vec<Value>> {
+    pub fn list(&mut self, check: &Check<'_>) -> Result<Vec<Value>> {
         let mut params = json!({});
         let mut tools = vec![];
         for _ in 0..16 {
-            let page = self.request("tools/list", params)?;
+            let page = self.request("tools/list", params, check)?;
             tools.extend_from_slice(page["tools"].as_array().ok_or("MCP 도구 목록 오류")?);
             let Some(cursor) = page["nextCursor"].as_str().filter(|s| !s.is_empty()) else {
                 return Ok(tools);
@@ -194,22 +232,41 @@ impl Client {
         }
         Err("MCP 목록 페이지 한도 초과".into())
     }
-    pub fn call(&mut self, name: &str, args: &Value) -> Result<Value> {
-        let reply = self.request("tools/call", json!({"name":name,"arguments":args}))?;
+    pub fn call(&mut self, name: &str, args: &Value, check: &Check<'_>) -> Result<Value> {
+        let reply = self.request("tools/call", json!({"name":name,"arguments":args}), check)?;
+        let text = || {
+            reply["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         if reply["isError"] == true {
-            return Err("MCP 도구 실행에 실패했습니다.".into());
+            // The server's own explanation, such as a wrong date format.
+            let reason: String = text()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(300)
+                .collect();
+            return Err(if reason.is_empty() {
+                "MCP 도구 실행에 실패했습니다.".into()
+            } else {
+                format!("MCP 도구 실행에 실패했습니다. 서버 메시지: {reason}")
+            });
         }
         let result = if reply["structuredContent"].is_object() {
             reply["structuredContent"].clone()
         } else {
-            let text = reply["content"]
-                .as_array()
-                .ok_or("MCP 결과 없음")?
-                .iter()
-                .filter(|p| p["type"] == "text")
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+            if !reply["content"].is_array() {
+                return Err("MCP 결과 없음".into());
+            }
+            let text = text();
             if text.is_empty() {
                 return Err("MCP 텍스트 결과 없음".into());
             }
@@ -223,7 +280,7 @@ impl Client {
 }
 
 impl Remote {
-    fn exchange(&mut self, message: Value) -> Result<Value> {
+    fn exchange(&mut self, message: Value, check: &Check<'_>) -> Result<Value> {
         let mut req = self
             .connection
             .request(reqwest::Method::POST)
@@ -235,7 +292,7 @@ impl Remote {
         if let Some(version) = &self.version {
             req = req.header("MCP-Protocol-Version", version);
         }
-        let response = network::send(req)?;
+        let response = self.connection.send(req, check)?;
         if message["method"] == "initialize" {
             self.session = response.headers().get("Mcp-Session-Id").cloned();
         }
@@ -328,4 +385,93 @@ pub fn serve() -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(all(test, unix))]
+pub(crate) mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    // A scripted server. The client numbers its requests 1, 2 and 3.
+    pub(crate) fn script(tool: &str, call: &str) -> Config {
+        let hello = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}});
+        let list = format!(r#"{{"jsonrpc":"2.0","id":2,"result":{{"tools":[{tool}]}}}}"#);
+        Config {
+            command: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                format!("read a; echo '{hello}'; read a; read a; echo '{list}'; read a; {call}"),
+            ],
+            allowed_tools: vec!["run".into()],
+            env: BTreeMap::from([("GIVEN".into(), "configured".into())]),
+        }
+    }
+    const TOOL: &str = r#"{"name":"run","inputSchema":{"type":"object"}}"#;
+    fn reply(result: &str) -> String {
+        format!(r#"echo "{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{result}}}""#)
+    }
+    fn call(script_call: &str, check: &Check<'_>) -> Result<Value> {
+        let mut client = Client::connect(&script(TOOL, script_call), check)?;
+        assert_eq!(client.list(check)?.len(), 1);
+        client.call("run", &json!({}), check)
+    }
+
+    #[test]
+    fn servers_receive_only_the_configured_environment() {
+        assert!(std::env::var_os("CARGO_MANIFEST_DIR").is_some());
+        let output = call(
+            &reply(r#"{\"structuredContent\":{\"given\":\"$GIVEN\",\"parent\":\"$CARGO_MANIFEST_DIR$VIBDLE_CONFIG_DIR\"}}"#),
+            &|| Ok(()),
+        )
+        .unwrap();
+        assert_eq!(output, json!({"given":"configured","parent":""}));
+    }
+
+    #[test]
+    fn tool_errors_keep_the_reason_and_results_are_bounded() {
+        let error = call(
+            &reply(r#"{\"isError\":true,\"content\":[{\"type\":\"text\",\"text\":\"날짜는 YYYY-MM-DD 형식\"}]}"#),
+            &|| Ok(()),
+        )
+        .unwrap_err();
+        assert!(error.contains("날짜는 YYYY-MM-DD 형식"), "{error}");
+        let long = call(
+            &reply(r#"{\"content\":[{\"type\":\"text\",\"text\":\"$(printf '%033000d' 0)\"}]}"#),
+            &|| Ok(()),
+        );
+        assert!(long.unwrap_err().contains("32 KiB"));
+    }
+
+    #[test]
+    fn a_silent_or_stopped_tool_ends_with_its_child_processes() {
+        for cancel in [false, true] {
+            let file =
+                std::env::temp_dir().join(format!("vibdle-mcp-{}", getrandom::u64().unwrap()));
+            let hang = format!("sleep 30 & echo $! > '{}'; wait", file.display());
+            let started = Instant::now();
+            let check = || {
+                if cancel && file.exists() {
+                    Err("중단".to_owned())
+                } else {
+                    Ok(())
+                }
+            };
+            let error = call(&hang, &check).unwrap_err();
+            assert!(started.elapsed() < TIMEOUT + Duration::from_secs(3));
+            assert_eq!(cancel, error == "중단", "{error}");
+            assert!(cancel || error.contains("자동 재시도 안 함"));
+            let child = std::fs::read_to_string(&file).unwrap();
+            std::fs::remove_file(&file).unwrap();
+            let gone = (0..50).any(|_| {
+                thread::sleep(Duration::from_millis(20));
+                !Command::new("/bin/kill")
+                    .args(["-0", child.trim()])
+                    .stderr(Stdio::null())
+                    .status()
+                    .unwrap()
+                    .success()
+            });
+            assert!(gone, "the launcher's child is still running");
+        }
+    }
 }

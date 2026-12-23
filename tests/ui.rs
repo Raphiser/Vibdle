@@ -14,6 +14,35 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(feature = "cloud")]
 const CLOUD_SERVICES: [&str; 3] = ["openrouter", "openai", "anthropic"];
 
+// Never read or write the developer's own settings, conversations or slots.
+fn isolate(command: &mut Command) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("ui-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "VIBDLE_CONFIG_DIR",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ] {
+        command.env(key, &root);
+    }
+    for key in [
+        "RIZZ_CONFIG_DIR",
+        "VIBDLE_LANGUAGE",
+        "RIZZ_LANGUAGE",
+        "VIBDLE_LANGUAGE_REPAIR",
+        "RIZZ_LANGUAGE_REPAIR",
+    ] {
+        command.env_remove(key);
+    }
+}
+
 fn cli() -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_vibdle"));
     command
@@ -26,6 +55,7 @@ fn cli() -> Command {
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY");
+    isolate(&mut command);
     command
 }
 
@@ -34,6 +64,8 @@ struct Ui {
     host: String,
     origin: String,
     token: String,
+    launch: String,
+    cookie: String,
 }
 
 impl Ui {
@@ -47,6 +79,8 @@ impl Ui {
             host: String::new(),
             origin: String::new(),
             token: String::new(),
+            launch: String::new(),
+            cookie: String::new(),
         };
         let mut stdout = BufReader::new(ui.child.stdout.take().unwrap());
         let (send, recv) = mpsc::channel();
@@ -56,11 +90,21 @@ impl Ui {
             let _ = send.send(line);
         });
         let url = recv.recv_timeout(TIMEOUT).expect("UI startup URL");
-        ui.origin = url.trim().strip_suffix('/').unwrap().to_owned();
+        let (origin, key) = url.trim().split_once("/?key=").unwrap();
+        assert!(key.len() >= 32);
+        ui.origin = origin.to_owned();
+        ui.launch = format!("/?key={key}");
         ui.host = ui.origin.strip_prefix("http://").unwrap().to_owned();
         let port = ui.host.strip_prefix("127.0.0.1:").unwrap();
         assert!(port.parse::<u16>().unwrap() > 0);
-        let page = ui.raw(&format!("GET / HTTP/1.1\r\nHost: {}\r\n\r\n", ui.host));
+        let entry = ui.page(&ui.launch, "");
+        assert_eq!(entry.status(), 303, "{}", entry.text());
+        assert_eq!(entry.headers["location"], "/");
+        let (cookie, flags) = entry.headers["set-cookie"].split_once(';').unwrap();
+        assert!(flags.contains("HttpOnly") && flags.contains("SameSite=Strict"));
+        assert!(!cookie.contains(key));
+        ui.cookie = cookie.to_owned();
+        let page = ui.page("/", &ui.cookie);
         assert_eq!(page.status(), 200);
         assert!(!page.text().contains("__VIBDLE_TOKEN__"));
         ui.token = page
@@ -70,8 +114,15 @@ impl Ui {
             .map(|(token, _)| token.to_owned())
             .expect("UI session token");
         assert!(ui.token.len() >= 32);
-        assert!(!url.contains(&ui.token));
+        assert!(!url.contains(&ui.token) && !ui.cookie.contains(&ui.token));
         ui
+    }
+
+    fn page(&self, path: &str, cookie: &str) -> Http {
+        self.raw(&format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nCookie: other=1; {cookie}\r\n\r\n",
+            self.host
+        ))
     }
 
     fn raw(&self, request: &str) -> Http {
@@ -105,6 +156,26 @@ impl Drop for Ui {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+// A test must fail, not hang, when the program never connects.
+fn accept(listener: &TcpListener) -> TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                listener.set_nonblocking(false).unwrap();
+                configure(&stream);
+                return stream;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "missing upstream request");
+                thread::sleep(Duration::from_millis(2));
+            }
+            Err(error) => panic!("{error}"),
+        }
     }
 }
 
@@ -196,7 +267,33 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
         ui.raw("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").status(),
         403
     );
-    let page = ui.raw(&format!("GET / HTTP/1.1\r\n{base}\r\n"));
+    // Another local user can reach the port, but never the page or its token.
+    for (path, cookie) in [
+        ("/", ""),
+        ("/index.html", ""),
+        ("/", second_ui.cookie.as_str()),
+        (ui.launch.as_str(), ""),
+        ("/?key=", ""),
+        ("/?key=wrong", ""),
+    ] {
+        let page = ui.page(path, cookie);
+        assert_eq!(page.status(), 403, "{path}");
+        assert!(!page.text().contains(&ui.token));
+        assert!(!page.headers.contains_key("set-cookie"));
+    }
+    // The browser that is already connected may reload or reopen the address.
+    let again = ui.page(&ui.launch, &ui.cookie);
+    assert_eq!(
+        (again.status(), again.headers["location"].as_str()),
+        (303, "/")
+    );
+    assert_eq!(
+        second_ui
+            .page("/", &format!("{}; {}", ui.cookie, second_ui.cookie))
+            .status(),
+        200
+    );
+    let page = ui.page("/", &ui.cookie);
     assert_eq!(page.headers["cache-control"], "no-store");
     assert_eq!(page.headers["x-dns-prefetch-control"], "off");
     assert!(
@@ -237,6 +334,7 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
         ("/office.js", "javascript"),
         ("/artifacts.js", "javascript"),
         ("/quality.js", "javascript"),
+        ("/grounding.js", "javascript"),
         ("/files.js", "javascript"),
         ("/vendor/marked.umd.js", "javascript"),
         ("/vendor/purify.min.js", "javascript"),
@@ -244,6 +342,9 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
         ("/vendor/pdf.worker.min.mjs", "javascript"),
         ("/extensions.js", "javascript"),
         ("/lucide-LICENSE.txt", "text/plain"),
+        ("/vendor/pdfjs-dist-LICENSE.txt", "text/plain"),
+        ("/vendor/marked-LICENSE.txt", "text/plain"),
+        ("/vendor/dompurify-LICENSE.txt", "text/plain"),
     ] {
         let asset = ui.get(path);
         assert_eq!(asset.status(), 200, "{path}");
@@ -378,6 +479,14 @@ fn ui_dispatches_models_chat_probe_and_ordered_agents() {
         format!("http://{}/v1", listener.local_addr().unwrap()),
     );
     let mut other = cli();
+    // Processes of one user share a temporary directory and its worker slots.
+    let shared = command
+        .get_envs()
+        .find_map(|(key, value)| (key == "TMPDIR").then_some(value?.to_owned()))
+        .unwrap();
+    for key in ["TMPDIR", "TEMP", "TMP"] {
+        other.env(key, &shared);
+    }
     other.env(
         "VIBDLE_LOCAL_BASE_URL",
         format!("http://{}/v1", listener.local_addr().unwrap()),
@@ -617,8 +726,7 @@ fn token_preferences_apply_to_chat_stream_and_agents() {
     );
     let worker = thread::spawn(move || {
         for i in 0..4 {
-            let (stream, _) = listener.accept().unwrap();
-            configure(&stream);
+            let stream = accept(&listener);
             let mut reply = stream.try_clone().unwrap();
             let req = Http::read(stream);
             let mut mime = "application/json";
@@ -714,8 +822,7 @@ fn work_uses_external_skill_mcp_and_synthesizes_in_order() {
     let service = thread::spawn(move || {
         serve_catalog(&listener);
         for step in 0..9 {
-            let (stream, _) = listener.accept().unwrap();
-            configure(&stream);
+            let stream = accept(&listener);
             let mut out = stream.try_clone().unwrap();
             let body = Http::read(stream).json();
             let messages = body["messages"].as_array().unwrap();
@@ -802,8 +909,7 @@ fn modes_apply_core_before_planning_and_recheck_only_once() {
     let service = thread::spawn(move || {
         serve_catalog(&listener);
         for step in 0..17 {
-            let (stream, _) = listener.accept().unwrap();
-            configure(&stream);
+            let stream = accept(&listener);
             let mut out = stream.try_clone().unwrap();
             let body = Http::read(stream).json();
             let m = body["messages"].as_array().unwrap();
@@ -931,8 +1037,7 @@ fn language_policy_guards_stream_repairs_once_and_keeps_tool_inputs_intact() {
     let service = thread::spawn(move || {
         serve_catalog(&listener);
         for step in 0..11 {
-            let (stream, _) = listener.accept().unwrap();
-            configure(&stream);
+            let stream = accept(&listener);
             let mut out = stream.try_clone().unwrap();
             let body = Http::read(stream).json();
             let messages = body["messages"].as_array().unwrap();
@@ -1030,8 +1135,7 @@ fn diagnostics_isolate_extensions_limit_requests_and_recommend_by_results() {
     let mock = thread::spawn(move || {
         for (model, count) in [("good", 5), ("partial", 4), ("down", 1)] {
             for i in 0..=count {
-                let (stream, _) = listener.accept().unwrap();
-                configure(&stream);
+                let stream = accept(&listener);
                 let mut reply = stream.try_clone().unwrap();
                 let req = Http::read(stream);
                 let mut status = "200 OK";
@@ -1929,8 +2033,7 @@ fn rest_entry(listener: &TcpListener, method: &str) -> Value {
         "schema":{"type":"object","properties":{"day":{"type":"integer"}},"required":["day"],"additionalProperties":false}})
 }
 fn extension_response(listener: &TcpListener, handler: impl FnOnce(Http) -> String) {
-    let (stream, _) = listener.accept().unwrap();
-    configure(&stream);
+    let stream = accept(listener);
     let mut out = stream.try_clone().unwrap();
     let content = handler(Http::read(stream));
     write!(out,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{content}",content.len()).unwrap();
@@ -2040,8 +2143,7 @@ fn compatibility_retries_stop_on_cancel_or_connection_replacement() {
         ] {
             let request = json!({"model":model,"prompt":"hello","history":[],"requestId":id});
             let response = scope.spawn(|| ui.post("/api/chat/stream", request));
-            let (mut out, _) = listener.accept().unwrap();
-            configure(&out);
+            let mut out = accept(&listener);
             let first = Http::read(out.try_clone().unwrap());
             assert!(first.json()["stream_options"].is_object());
             if model == "qwen" {
@@ -2060,7 +2162,13 @@ fn compatibility_retries_stop_on_cancel_or_connection_replacement() {
                 );
             }
             let body = r#"{"error":"unsupported parameter stream_options"}"#;
-            write!(out,"HTTP/1.1 {code} Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            let sent = write!(
+                out,
+                "HTTP/1.1 {code} Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            // A stopped request may already have dropped its connection.
+            assert!(sent.is_ok() || expected_error.is_some());
             drop(out);
             if let Some(error) = expected_error {
                 listener.set_nonblocking(true).unwrap();
@@ -2294,8 +2402,7 @@ fn remote_mcp_discovery_keeps_session_and_reads_sse() {
     let server = json!({"transport":"http","endpoint":{"url":format!("http://{}/mcp",listener.local_addr().unwrap())}});
     let service = thread::spawn(move || {
         for i in 0..3 {
-            let (stream, _) = listener.accept().unwrap();
-            configure(&stream);
+            let stream = accept(&listener);
             let mut out = stream.try_clone().unwrap();
             let req = Http::read(stream);
             let msg = req.json();
@@ -2479,6 +2586,12 @@ fn cloud_services_are_independent_revision_guarded_and_ephemeral() {
         .collect();
     assert_eq!(providers, CLOUD_SERVICES);
     ui.get("/api/models").assert_error(409);
+    // Without a key, or from a stale tab, a key check never contacts a provider.
+    ui.post("/api/key/check", json!({"keyRevision":0}))
+        .assert_error(403);
+    ui.post("/api/key/check", json!({"keyRevision":7}))
+        .assert_error(409);
+    ui.post("/api/key/check", json!({})).assert_error(400);
     // A stale or mismatched tab must not cause a request to the current provider.
     ui.post(
         "/api/models",
@@ -2894,9 +3007,12 @@ fn conversation_archive_survives_restart_and_keeps_chats_and_profiles_separate()
     drop(ui);
     let ui = start("local");
     let other = start("local");
+    let saved = ui.get(work).json();
+    let updated = &saved["chats"][0]["updated"];
+    assert!(updated.as_u64().is_some_and(|ms| ms > 1_700_000_000_000));
     assert_eq!(
-        ui.get(work).json(),
-        json!({"activeId":"first","chats":[{"version":1,"chat":first["chat"]}]})
+        saved,
+        json!({"activeId":"first","chats":[{"version":1,"updated":updated,"chat":first["chat"]}]})
     );
     assert_eq!(ui.get(personal).json()["chats"][0]["chat"], private["chat"]);
     #[cfg(feature = "cloud")]
@@ -2996,8 +3112,7 @@ fn cancelling_a_waiting_request_does_not_require_a_free_worker() {
         // cancellation is acknowledged and the queued request has exited.
         let active = (0..3)
             .map(|_| {
-                let (stream, _) = listener.accept().unwrap();
-                configure(&stream);
+                let stream = accept(&listener);
                 let req = Http::read(stream.try_clone().unwrap());
                 assert!(req.line.starts_with("POST /v1/chat/completions "));
                 stream
@@ -3168,4 +3283,231 @@ fn web_limits_and_utf8_batch_boundaries_match_cli_without_prior_listing() {
         assert!(replies.iter().all(|r| r["maxTokens"] == budget.min(2048)));
     }
     server.join().unwrap();
+}
+
+#[test]
+fn a_context_rejection_shrinks_the_answer_once_and_reports_its_own_kind() {
+    let (ui, dir, listener) = tool_test();
+    let reject = |listener: &TcpListener, text: &str| {
+        let mut out = accept(listener);
+        let sent = Http::read(out.try_clone().unwrap()).json();
+        let body = json!({"error":{"message":text}}).to_string();
+        write!(
+            out,
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        sent
+    };
+    thread::scope(|scope| {
+        let ask = || {
+            scope.spawn(|| {
+                ui.post(
+                    "/api/chat",
+                    json!({"model":"q","prompt":"hello there my friend","history":[]}),
+                )
+            })
+        };
+        let first = ask();
+        serve_catalog(&listener);
+        let text = "This model's maximum context length is 2000 tokens. However, you requested 9000 tokens (1200 in the messages, 7800 in the completion).";
+        assert!(reject(&listener, text)["max_tokens"].as_u64().unwrap() > 800);
+        extension_response(&listener, |request| {
+            assert_eq!(request.json()["max_tokens"], 800);
+            model_text("Hello")
+        });
+        assert_eq!(first.join().unwrap().json()["reply"], "Hello");
+        let second = ask();
+        reject(
+            &listener,
+            "maximum context length is 2000 tokens SENTINEL (2500 in the messages, 1 in the completion)",
+        );
+        let error = second.join().unwrap().json();
+        assert_eq!(error["errorKind"], "context", "{error}");
+        assert!(!error.to_string().contains("SENTINEL"));
+    });
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn stopping_drops_the_upstream_connection_before_and_during_the_answer() {
+    let (ui, dir, listener) = tool_test();
+    let id = "ff000000-0000-0000-0000-000000000002";
+    thread::scope(|scope| {
+        let catalog = scope.spawn(|| ui.get("/api/models"));
+        serve_catalog(&listener);
+        catalog.join().unwrap().assert_success();
+        for (path, started) in [
+            ("/api/chat/stream", false),
+            ("/api/chat/stream", true),
+            ("/api/chat", false),
+        ] {
+            let request = json!({"model":"q","prompt":"hello","history":[],"requestId":id});
+            let response = scope.spawn(|| ui.post(path, request));
+            let mut out = accept(&listener);
+            Http::read(out.try_clone().unwrap());
+            if started {
+                out.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\n")
+                    .unwrap();
+            }
+            // Long enough for a waiting notice, which only a stream carries.
+            thread::sleep(Duration::from_millis(2300));
+            assert_eq!(
+                ui.post("/api/cancel", json!({"id":id})).json()["cancelled"],
+                true
+            );
+            let stopped = Instant::now();
+            assert_eq!(out.read(&mut [0; 16]).unwrap_or(0), 0);
+            let text = response.join().unwrap().text().to_owned();
+            assert!(stopped.elapsed() < Duration::from_secs(2));
+            let last: Value = serde_json::from_str(text.lines().last().unwrap()).unwrap();
+            assert_eq!(last["errorKind"], "cancelled", "{text}");
+            assert_eq!(
+                text.contains("\"waitingMs\":2"),
+                path.ends_with("stream") && !started,
+                "{text}"
+            );
+        }
+    });
+    drop(ui);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn slow_extension_servers_start_together_and_decomposed_folders_load() {
+    let (_, dir, _) = tool_test();
+    let local = dir.join("local");
+    let folder = "\u{1112}\u{116c}\u{110b}\u{1174}";
+    std::fs::create_dir_all(local.join("skills").join(folder)).unwrap();
+    std::fs::write(
+        local.join("skills").join(folder).join("SKILL.md"),
+        "---\nname: 회의\ndescription: 회의록\n---\n본문",
+    )
+    .unwrap();
+    let hello = r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}}"#;
+    let list = r#"{"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run","inputSchema":{"type":"object"}}]}}"#;
+    let server = json!({"command":"/bin/sh","allowedTools":["run"],
+        "args":["-c", format!("sleep 1; read a; echo '{hello}'; read a; read a; echo '{list}'; read a")]});
+    std::fs::write(
+        local.join("mcp.json"),
+        json!({"mcpServers":{"a":server,"b":server,"c":server,"d":server}}).to_string(),
+    )
+    .unwrap();
+    let mut command = cli();
+    command.env("VIBDLE_CONFIG_DIR", &dir);
+    let ui = Ui::start(command, "local");
+    let started = Instant::now();
+    let info = ui.get("/api/extensions").json();
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(info["warnings"], json!([]));
+    assert_eq!(info["tools"].as_array().unwrap().len(), 5);
+    assert!(
+        info["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["id"] == "회의")
+    );
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_damaged_server_list_is_kept_and_explained() {
+    let dir = std::env::temp_dir().join(format!("vibdle-damaged-{}", getrandom::u64().unwrap()));
+    let folder = dir.join("local");
+    let file = folder.join("servers-v1.json");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(&file, "[{\"name\":").unwrap();
+    let mut command = cli();
+    command.env("VIBDLE_CONFIG_DIR", &dir);
+    let ui = Ui::start(command, "local");
+    let status = ui.get("/api/servers").json();
+    let message = status["settingsError"].as_str().unwrap();
+    assert!(message.contains(file.to_str().unwrap()), "{message}");
+    assert_eq!(status["servers"], json!([]));
+    for (path, body) in [
+        ("/api/models", None),
+        (
+            "/api/chat",
+            Some(json!({"model":"m","prompt":"hello","history":[]})),
+        ),
+    ] {
+        let reply = body.map_or_else(|| ui.get(path), |body| ui.post(path, body));
+        assert!(reply.status() >= 400, "{}", reply.text());
+        assert_eq!(reply.json()["errorKind"], "settings", "{}", reply.text());
+    }
+    assert_eq!(std::fs::read(&file).unwrap(), b"[{\"name\":");
+    let servers = json!({"servers":[{"name":"new","url":"http://127.0.0.1:9/v1"}]});
+    let saved = ui.post("/api/servers", servers);
+    saved.assert_success();
+    assert!(saved.json()["settingsError"].is_null());
+    let kept = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().contains("servers-v1.damaged-"))
+        .unwrap();
+    assert_eq!(std::fs::read(kept).unwrap(), b"[{\"name\":");
+    assert!(
+        std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("127.0.0.1:9")
+    );
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_unfinished_browser_request_is_closed_after_five_seconds() {
+    let ui = Ui::start(cli(), "local");
+    let mut stream = TcpStream::connect(&ui.host).unwrap();
+    configure(&stream);
+    stream.write_all(b"GET / HTTP/1.1\r\nHost:").unwrap();
+    let started = Instant::now();
+    let _ = stream.read_to_end(&mut Vec::new());
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed > Duration::from_secs(4) && elapsed < Duration::from_secs(8),
+        "{elapsed:?}"
+    );
+}
+
+#[test]
+fn questions_templates_and_personal_records_have_size_limits() {
+    let (ui, dir, _listener) = tool_test();
+    let question = |size: usize| json!({"model":"demo","prompt":"a".repeat(size),"history":[]});
+    ui.post("/api/chat", question(65537)).assert_error(400);
+    let record = |text: String| json!({"op":"add","record":{"kind":"memo","date":"2026-01-02","time":"","text":text}});
+    ui.post("/api/personal", record("a".repeat(65536)))
+        .assert_success();
+    ui.post("/api/personal", record("a".repeat(65537)))
+        .assert_error(400);
+    let templates = |count: usize| {
+        let items = vec![json!({"name":"양식","prompt":"내용"}); count];
+        json!({"revision":0,"items":items})
+    };
+    ui.post("/api/templates", templates(41)).assert_error(400);
+    ui.post("/api/templates", templates(40)).assert_success();
+    // Trailing spaces keep the JSON valid, so only its size decides.
+    let padded = |name: &str, path: &str, limit: usize| {
+        let file = dir.join("local").join(name);
+        let mut data = std::fs::read(&file).unwrap();
+        data.resize(limit, b' ');
+        std::fs::write(&file, &data).unwrap();
+        ui.get(path).assert_success();
+        data.push(b' ');
+        std::fs::write(&file, &data).unwrap();
+        ui.get(path).assert_error(500);
+    };
+    padded("personal-v1.json", "/api/personal", 16 * 1024 * 1024);
+    padded("templates-v1.json", "/api/templates", 512 * 1024);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
 }

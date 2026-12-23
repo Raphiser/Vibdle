@@ -23,6 +23,8 @@ const conversations = (() => {
   let deleting = false;
   let readOnly = '';
   const retries = new Map();
+  // The last write failed because the app itself has quit.
+  let gone = false;
 
   function snapshot(chat) {
     const entries = chat.entries.map((entry) => {
@@ -60,8 +62,9 @@ const conversations = (() => {
     $('footProfile').classList.toggle('history-error', failed.size > 0);
   }
 
-  function restore({ chat, version }) {
+  function restore({ chat, version, updated }) {
     versions.set(chat.id, version);
+    if (updated) chat.updated = updated;
     if (chat.deferred) return chat;
     for (const entry of chat.entries) if (entry.model === '@rizz-auto') entry.model = AUTO_SERVER;
     snapshots.set(chat.id, snapshot(chat));
@@ -113,9 +116,11 @@ const conversations = (() => {
       try {
         await work();
         failed.delete(id);
+        gone = false;
         return true;
       } catch (error) {
         failed.add(id);
+        gone = !!error.engineOffline;
         notifyUser(error.message, true);
         return false;
       } finally {
@@ -166,6 +171,7 @@ const conversations = (() => {
           activate,
         });
         versions.set(id, result.version);
+        chat.updated = result.updated;
         retries.delete(id);
         if (activate) failed.delete('active');
       } catch (error) {
@@ -208,7 +214,7 @@ const conversations = (() => {
     selected = null;
     persistDrafts();
     indicator();
-    notifyUser('질문을 저장하지 못해 전송하지 않았어요. 새 대화의 초안을 유지했어요.', true);
+    notifyUser(gone ? engineGone : '질문을 저장하지 못해 전송하지 않았어요. 새 대화의 초안을 유지했어요.', true);
     return true;
   }
 
@@ -216,6 +222,7 @@ const conversations = (() => {
     if (tx) retries.set(chat.id, tx);
     if (chat !== activeChat() || !failed.has(chat.id) || readOnly) return;
     const retry = retries.get(chat.id);
+    if (gone && !retry) return notifyUser(engineGone, true);
     notifyUser(
       retry
         ? '답변이 이 창에만 있어요. 저장한 뒤 창을 닫으세요.'
@@ -254,7 +261,7 @@ const conversations = (() => {
           // without retaining the old tab's unsaved version or its draft.
           const index = session.chats.indexOf(chat);
           if (index !== -1) {
-            if (versions.has(chat.id)) session.chats[index] = { id: chat.id, title: chat.title, deferred: true };
+            if (versions.has(chat.id)) session.chats[index] = { id: chat.id, title: chat.title, updated: chat.updated, deferred: true };
             else session.chats.splice(index, 1);
           }
           for (const map of [drafts, toolsByChat, attachmentsByChat, retries, snapshots]) map.delete(chat.id);

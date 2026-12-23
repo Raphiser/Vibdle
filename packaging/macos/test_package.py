@@ -3,6 +3,7 @@
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import sys
 import tempfile
@@ -214,6 +215,25 @@ class PackageTests(unittest.TestCase):
         package.build("local", package.source_id())
         with self.assertRaisesRegex(ValueError, "cloud: stale package metadata"):
             package.verify()
+
+    @patch.object(package, "smoke")
+    def test_private_path_is_rejected(self, launch):
+        package.verify()
+        launch.reset_mock()
+        path = package.ROOT / "dist/vibdle-local"
+        path.write_bytes(path.read_bytes() + b"/Users/example/src/main.rs")
+        package.build("local", package.source_id())
+        with self.assertRaisesRegex(ValueError, "private path in dist/vibdle-local"):
+            package.verify()
+        launch.assert_not_called()
+
+    def test_guides_and_their_images_are_included(self):
+        names = package.files("local")
+        source = Path(__file__).resolve().parents[2]
+        for guide in ("docs/user-guide.md", "docs/user-guide.en.md"):
+            self.assertIn(guide, names)
+            for image in re.findall(r"\]\((images/[^)]+)\)", (source / guide).read_text(encoding="utf-8")):
+                self.assertIn(f"docs/{image}", names)
 
     def test_binary_or_rules_out_of_date(self):
         path = package.ROOT / "dist/vibdle-local"

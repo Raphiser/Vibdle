@@ -16,15 +16,19 @@ jobs:
       VIBDLE_TEST_VAULT: '0'
       VIBDLE_KEY_STORAGE: memory
       VIBDLE_AUTO_DIAGNOSE: '0'
+      VIBDLE_TEST_JOBS: '2'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
       - name: Prepare isolated profiles and locked Playwright browser
         run: |
           echo "VIBDLE_CONFIG_DIR=$RUNNER_TEMP/vibdle-tests" >> "$GITHUB_ENV"
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy
-          rustup default stable
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
           npm ci --ignore-scripts
           ./node_modules/.bin/playwright install --with-deps chromium
           sudo apt-get install -y fonts-noto-cjk

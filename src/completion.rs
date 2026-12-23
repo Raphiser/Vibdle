@@ -146,13 +146,13 @@ pub fn events(
     // Bound individual frames and assembled content separately from wire size.
     let mut remaining = BYTE_LIMIT + u64::from(limit) * 1024;
     let mut reader = reader;
-    let mut line = String::new();
+    let mut bytes = Vec::new();
     loop {
-        line.clear();
+        bytes.clear();
         let size = reader
             .by_ref()
             .take(BYTE_LIMIT + 1)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut bytes)
             .map_err(|_| "모델 응답 연결이 끊어졌습니다.")? as u64;
         if size == 0 {
             break;
@@ -161,6 +161,8 @@ pub fn events(
             return Err("응답 크기 제한 초과".into());
         }
         remaining -= size;
+        let line = std::str::from_utf8(&bytes)
+            .map_err(|_| "모델 응답의 문자 형식(UTF-8)이 올바르지 않습니다.")?;
         let Some(payload) = line.strip_prefix("data:") else {
             continue;
         };
@@ -197,6 +199,29 @@ pub fn events(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn an_answer_without_a_known_finish_reason_is_not_complete() {
+        for reason in [json!(null), json!("content_filter"), json!("other")] {
+            let whole = json!({"choices":[{"finish_reason":reason,"message":{"content":"text"}}]});
+            assert!(json_reply(&whole, 50).is_err(), "{reason}");
+            let part = json!({"choices":[{"finish_reason":reason,"delta":{"content":"text"}}]});
+            let stream = format!("data: {part}\n\ndata: [DONE]\n\n");
+            assert!(
+                events(stream.as_bytes(), 50, |_| Ok(())).is_err(),
+                "{reason}"
+            );
+        }
+        for (reason, truncated) in [("stop", false), ("length", true), ("max_tokens", true)] {
+            let whole = json!({"choices":[{"finish_reason":reason,"message":{"content":"text"}}]});
+            assert_eq!(json_reply(&whole, 50).unwrap()["truncated"], truncated);
+        }
+    }
+
+    #[test]
+    fn a_reply_in_another_encoding_is_not_reported_as_a_lost_connection() {
+        let error = events(&b"data: \xb0\xa1\n\n"[..], 50, |_| Ok(())).unwrap_err();
+        assert!(error.contains("UTF-8"), "{error}");
+    }
     #[test]
     fn content_blocks_and_split_thinking_stay_private() {
         let text = " <think>private</think>answer";

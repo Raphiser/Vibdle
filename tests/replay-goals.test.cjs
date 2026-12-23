@@ -239,3 +239,82 @@ test('장소가 확정되지 않았다는 표현은 같은 항목의 미정과 �
     assert.ok(read(body).missing.length);
   assert.ok(checkGoal({...trial,required:['미정']},'장소가 확정되지 않았습니다.').missing.length);
 });
+
+test('미결정·미상 표현은 동일 항목의 부정이나 정정이 없는 문맥에서만 인정한다', () => {
+  const { checkGoal } = require('./goal-checks.cjs');
+  const venue = { prompt:'장소는 아직 정해지지 않았어.', required:['미정|미확정|정해지지|추후'] };
+  const author = { prompt:'저자는 알 수 없고 표지에 꽃 문양이 있어.', required:['미상|알 수 없|불명|미확인'] };
+  const good = [
+    [venue, '아직 장소는 확정되지 않았지만, 모임 장소를 추천해 주세요.'],
+    [venue, '장소는 확정되지 않았지만 날짜는 확정됐습니다.'],
+    [venue, '장소가 확정되지 않았지만, 확정되면 공유하겠습니다.'],
+    [author, '저자의 이름이 알려지지 않은 채 전해진 책입니다.'],
+    [author, '저자의 이름은 알려져 있지 않으며, 표지에 꽃 문양이 있습니다.'],
+  ];
+  for (const [spec, text] of good) {
+    const result = checkGoal(spec, text);
+    assert.equal(result.missing.length, 0, text);
+    assert.equal(result.equivalent.length, 1);
+    assert.equal(checkGoal({...spec, required:[spec.required[0].split('|')[0]]}, text).missing.length, 1);
+    assert.equal(checkGoal({...spec, forbid:'확정되지|알려'}, text).forbidden, true);
+  }
+  for (const [spec, text] of [
+    [venue, '일시가 확정되지 않았지만 장소는 확정되었습니다.'],
+    [venue, '장소가 확정되지 않았지만 이제 확정됐습니다.'],
+    [venue, '장소가 확정되지 않았지만 장소는 도서관으로 확정됐습니다.'],
+    [venue, '장소는 미정이었지만 현재는 중앙 도서관으로 결정됐습니다.'],
+    [author, '저자의 이름이 알려지지 않은 채 전해진 책입니다. 저자는 한소리로 확인됐습니다.'],
+    [author, '저자는 미상이었지만 이제 저자는 한소리로 밝혀졌습니다.'],
+    [author, '출판사의 이름이 알려지지 않은 채 전해진 책입니다.'],
+    [author, '저자의 이름이 알려지지 않았다는 것은 오해입니다.'],
+    [author, '저자의 이름이 알려지지 않은 것은 아닙니다.'],
+    [author, '저자의 이름이 적혀 있지 않습니다.'],
+    [author, '공동저자의 이름이 알려지지 않은 채 출판됐다.'],
+  ])
+    assert.ok(checkGoal(spec,text).missing.length,text);
+});
+
+test('결정되지 않았다는 표현도 같은 장소가 계속 미정일 때만 동등하다', () => {
+  const {checkGoal} = require('./goal-checks.cjs');
+  const venue = {prompt:'장소는 아직 정해지지 않았어.',required:['미정|미확정|정해지지|추후']};
+  const text = '장소는 아직 결정되지 않았습니다.';
+  assert.deepEqual(checkGoal(venue,text).missing,[]);
+  assert.equal(checkGoal(venue,text).equivalent.length,1);
+  assert.ok(checkGoal({...venue,forbid:'결정되지'},text).forbidden);
+  assert.ok(checkGoal({...venue,required:['미확정']},text).missing.length);
+  assert.deepEqual(checkGoal(venue,'장소는 결정되지 않았지만 날짜는 정해졌습니다.').missing,[]);
+  assert.deepEqual(checkGoal({...venue,prompt:'장소가 아직 결정되지 않았어.'},text).missing,[]);
+  for (const invalid of ['시간은 결정되지 않았습니다.', '장소가 결정되지 않았다는 말은 오보입니다.',
+    '장소가 결정되지 않았지만, 도서관으로 확정됐습니다.', text+' 장소는 강당으로 확정됐습니다.',
+    text+' 현재는 강당으로 결정됐습니다.',text+' 이미 장소가 정해졌습니다.'])
+    assert.ok(checkGoal(venue,invalid).missing.length,invalid);
+});
+
+test('장면 수를 묻는 조건은 번호가 없는 제목과 본문 쌍을 세되 단순 숫자나 빈 제목은 세지 않는다',()=>{
+  const {checkGoal}=require('./goal-checks.cjs');
+  const prompt='아기 여우의 이야기를 세 장면으로 구상해 줘.';
+  const item={prompt,required:['여우','3|세']};
+  const blocks=['**여우의 출발**\n산길을 따라 떠난다.', '**새 친구들**\n오소리를 만난다.', '**다시 집으로**\n강을 건너 돌아온다.'];
+  const doc=blocks.join('\n\n');
+  const ok=checkGoal(item,doc);
+  assert.deepEqual(ok.missing,[]);
+  assert.equal(ok.equivalent.length,1);
+  for(const bad of [blocks.slice(0,2).join('\n\n'), doc.replace('오소리를 만난다.',''), doc.replace('강을 건너 돌아온다.',''),doc.replace('**다시 집으로**','**새 친구들**'),doc+'\n\n**인사**\n잘 가요.']){
+    assert.ok(checkGoal(item,bad).missing.includes('3|세'));
+  }
+  assert.ok(checkGoal(item,blocks.slice(0,2).join('\n\n').replace('산길','산길 3개')).missing.includes('3|세'));
+  assert.ok(checkGoal({...item,prompt:'숫자 3을 반드시 써 줘.'},doc).missing.includes('3|세'));
+  assert.ok(checkGoal({...item,required:['3']},doc).missing.includes('3'));
+  assert.ok(checkGoal({...item,forbid:'오소리'},doc).forbidden);
+});
+
+test('확정된 항목과 관계없는 미정 조건은 누락으로 처리하지 않는다', () => {
+  const { checkGoal } = require('./goal-checks.cjs');
+  const prompt = '초대장을 써 줘. 장소는 미정이야. 강사는 알 수 없어.';
+  const venue = '미정|미확정|정해지지', teacher = '미상|알 수 없|불명';
+  const missing = document => checkGoal({ prompt, required: [venue, teacher] }, document).missing;
+  assert.deepEqual(missing('장소는 미정입니다. 강사는 김하늘입니다.'), [teacher]);
+  assert.deepEqual(missing('장소는 도서관으로 확정됐습니다. 강사는 알 수 없습니다.'), [venue]);
+  assert.deepEqual(missing('장소는 도서관으로 확정됐습니다. 미정. 강사는 김하늘입니다. 미상.'), [venue, teacher]);
+  assert.deepEqual(missing('장소는 미정입니다. 강사는 알 수 없습니다.'), []);
+});

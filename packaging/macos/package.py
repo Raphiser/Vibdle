@@ -45,10 +45,19 @@ def files(profile):
     return [
         f"Vibdle {edition}.command", f"dist/vibdle-{edition.lower()}",
         "README.md", "README.en.md", "PRIVACY.md", "docs/extensions.md",
+        "docs/user-guide.md", "docs/user-guide.en.md",
+        *(f"docs/images/vibdle-{name}.png" for name in ("api", "home", "meeting", "schedule")),
         "skills/brief/SKILL.md", "skills/vibdle-core/SKILL.md",
         "ui/app-icon.png", "ui/vendor/README.md",
         *sorted(notices),
     ]
+
+
+def private_paths(archive):
+    """Entries that reveal the home or build folder of the packaging machine."""
+    patterns = {str(Path.home()).encode(), str(ROOT).encode(), b"/Users/", b"/private/tmp/"}
+    with zipfile.ZipFile(archive) as package:
+        return [name for name in package.namelist() if any(p in package.read(name) for p in patterns)]
 
 
 def generated_notices(profile):
@@ -105,9 +114,12 @@ def smoke(profile, archive):
                     selector.register(child.stdout, selectors.EVENT_READ)
                     check(selector.select(15), f"{profile}: startup timed out")
                 url = child.stdout.readline().decode().strip()
-                check(re.fullmatch(r"http://127\.0\.0\.1:\d+/", url), f"{profile}: invalid UI address")
-                client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                check(re.fullmatch(r"http://127\.0\.0\.1:\d+/\?key=[0-9a-f]{64}", url),
+                      f"{profile}: invalid UI address")
+                client = urllib.request.build_opener(urllib.request.ProxyHandler({}),
+                                                     urllib.request.HTTPCookieProcessor())
                 page = client.open(url, timeout=5).read().decode()
+                url = url.partition("?")[0]
                 token = re.search(r'name="vibdle-token" content="([0-9a-f]{64})"', page)
                 check(token, f"{profile}: missing UI session")
                 req = urllib.request.Request(url + "api/status", headers={"X-Vibdle-Token": token.group(1)})
@@ -154,6 +166,8 @@ def verify():
         archive, info = paths(profile)
         actual = metadata(profile, archive, source)
         check(json.loads(info.read_text()) == actual, f"{profile}: stale package metadata, rebuild both profiles")
+        leaks = private_paths(archive)
+        check(not leaks, f"{profile}: private path in {', '.join(leaks)}. Build with sh packaging/macos/release-public.sh")
         smoke(profile, archive)
         print(f"Verified {archive.name} {actual['archiveSha256']}")
     check(source == source_id(), "Build inputs changed during verification")

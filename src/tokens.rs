@@ -107,8 +107,22 @@ pub fn validate(n: u32) -> Result<u32, String> {
 // Templates and tokenizers differ. Reserve framing space and estimate text
 // from UTF-8 size. The provider's final usage is always kept separately.
 pub fn estimated_tokens(text: &str) -> usize {
-    let ascii = text.bytes().filter(u8::is_ascii).count();
-    ascii.div_ceil(3) + (text.len() - ascii).div_ceil(2)
+    // Many tokenizers emit one token per digit, and one for a separator inside
+    // a table or figure. Ordinary words stay near three characters per token.
+    let bytes = text.as_bytes();
+    let digit = |i: Option<usize>| i.and_then(|i| bytes.get(i)).is_some_and(u8::is_ascii_digit);
+    let mut single = 0_usize;
+    let mut ascii = 0_usize;
+    for (i, byte) in bytes.iter().enumerate() {
+        if byte.is_ascii_digit()
+            || (byte.is_ascii_punctuation() && (digit(i.checked_sub(1)) || digit(Some(i + 1))))
+        {
+            single += 1;
+        } else if byte.is_ascii() {
+            ascii += 1;
+        }
+    }
+    single + ascii.div_ceil(3) + (bytes.len() - ascii - single).div_ceil(2)
 }
 fn cost(m: &Value) -> usize {
     8 + estimated_tokens(m["content"].as_str().unwrap_or_default())
@@ -135,7 +149,7 @@ pub fn payload(
         }
         max = max.min((context as usize).saturating_sub(used) as u32);
         if max == 0 {
-            return Err("예상 입력이 모델의 문맥 한도를 채웠습니다. 입력을 줄이거나 더 긴 문맥을 지원하는 모델을 선택하세요.".into());
+            return Err(crate::failure::CONTEXT.into());
         }
     }
     let mut messages = history.to_vec();
@@ -184,6 +198,15 @@ mod tests {
         assert_eq!(body["messages"][1], history[3]);
         assert!(body["max_tokens"].as_u64().unwrap() > 200);
         assert!(payload("q", &history, &"y".repeat(900), DEFAULT, limits, false).is_err());
+    }
+    #[test]
+    fn numeric_tables_are_not_underestimated() {
+        let table = "2026-01-05,1204,98.5\n".repeat(50);
+        // One token per digit and separator, as Qwen and Llama tokenize them.
+        assert!(estimated_tokens(&table) >= 50 * 20);
+        let prose = "the quick brown fox jumps over ".repeat(10);
+        assert!(estimated_tokens(&prose) <= prose.len() / 2);
+        assert_eq!(estimated_tokens("한글"), 3);
     }
     #[test]
     fn actual_deployment_caps_requested_budget() {

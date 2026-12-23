@@ -185,6 +185,7 @@ const personalAssistant = (() => {
   function removeThread(thread, key, title) {
     const cancel = localButton('취소', historyList);
     const error = element('p', '', 'inline-error');
+    error.setAttribute('role', 'alert');
     const confirm = localButton(
       thread ? '대화 삭제' : '초안 삭제',
       async () => {
@@ -393,6 +394,7 @@ const personalAssistant = (() => {
     kind.onchange();
     field('내용', body);
     const error = element('p', '', 'inline-error');
+    error.setAttribute('role', 'alert');
     const save = element('button', '저장', 'primary');
     form.append(error, save);
     form.onsubmit = async (e) => {
@@ -417,6 +419,7 @@ const personalAssistant = (() => {
   function remove(item) {
     if (busy) return;
     const error = element('p', '', 'inline-error');
+    error.setAttribute('role', 'alert');
     const confirm = localButton(
       '기록 삭제',
       () => changeRecord({ op: 'delete', id: item.id, version: item.version }, error),

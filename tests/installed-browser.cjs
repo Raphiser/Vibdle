@@ -3,6 +3,7 @@
 // Run only against an isolated profile. Local uses a loopback inference mock.
 // The API edition must never contact a provider, even for its public model catalogue.
 const assert = require('node:assert/strict');
+const { pattern } = require('./launch.cjs');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs');
@@ -49,6 +50,18 @@ async function checkBrand(page) {
   await page.setViewportSize(desktop);
 }
 
+// The launch secret must leave the address bar, and a reload must keep working.
+async function openLaunchAddress(page, address) {
+  const home = new URL('/', address).href;
+  await page.goto(address);
+  assert.equal(page.url(), home);
+  await page.reload();
+  assert.equal(await page.locator('meta[name="vibdle-token"]').count(), 1);
+  const other = await page.context().browser().newPage();
+  for (const target of [address, home]) assert.equal((await other.goto(target)).status(), 403);
+  await other.close();
+}
+
 async function checkCloud(page, url) {
   const providers = {
     openrouter: { name: 'OpenRouter', host: 'openrouter.ai' },
@@ -68,7 +81,7 @@ async function checkCloud(page, url) {
     errors.push('Unexpected network request from the offline Vibdle API UI');
     return route.abort();
   });
-  await page.goto(url);
+  await openLaunchAddress(page, url);
   await page.waitForFunction(() => sessionProfile === 'openrouter' && !harnessBusy && !catalogLoading && connectionState() === 'key');
   assert.equal(await page.title(), 'Vibdle by Raphiser · API · OpenRouter');
   await checkBrand(page);
@@ -132,16 +145,16 @@ async function session(browser, root, restored) {
   const lines = createInterface({ input: engine.stdout });
   let page;
   try {
-    const [url] = await Promise.race([
+    const [address] = await Promise.race([
       once(lines, 'line', { signal: AbortSignal.timeout(15000) }),
       exit.then(([code]) => { throw Error(profile + ' exited before startup, code ' + code); }),
     ]);
-    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+    assert.match(address, pattern);
     page = await browser.newPage({ locale: 'ko-KR', serviceWorkers: 'block' });
     page.setDefaultTimeout(15000);
     page.on('pageerror', (e) => errors.push(e.message));
-    if (profile === 'api') return await checkCloud(page, url);
-    await page.goto(url);
+    if (profile === 'api') return await checkCloud(page, address);
+    await openLaunchAddress(page, address);
     if (!restored) {
       await page.locator('#connectionDot[data-state=error]').waitFor();
       assert.equal(await page.title(), 'Vibdle by Raphiser · Local · 워크스페이스');

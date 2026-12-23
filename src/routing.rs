@@ -143,6 +143,9 @@ pub struct Router {
     monitor: Mutex<Monitor>,
     scope: String,
     configured: bool,
+    // The saved list could not be read. Nothing is contacted until the user
+    // saves servers again, and the unreadable file is kept.
+    damaged: Option<String>,
 }
 
 #[derive(Default)]
@@ -189,6 +192,21 @@ fn add_model(catalog: &mut Catalog, model: &str, limits: Limits) {
     old.output = old.output.into_iter().chain(limits.output).min();
 }
 
+fn saved_servers(path: &std::path::Path) -> Result<Option<Router>> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(m) if m.is_file() && m.len() < 131072 => (),
+        _ => return Err("일반 파일이 아니거나 너무 큽니다.".into()),
+    }
+    let bytes = fs::read(path).map_err(|_| "파일 읽기 권한을 확인하세요.")?;
+    let specs: Vec<ServerSpec> =
+        serde_json::from_slice(&bytes).map_err(|_| "JSON 형식이 올바르지 않습니다.")?;
+    if specs.is_empty() {
+        return Ok(None);
+    }
+    Router::configure(specs, None).map(Some)
+}
+
 impl Router {
     pub fn single(provider: Provider) -> Self {
         let scope = provider.endpoint().to_string();
@@ -207,6 +225,7 @@ impl Router {
             }],
             scope,
             configured: false,
+            damaged: None,
             state: Mutex::default(),
             single_catalog: Mutex::default(),
             monitor: Mutex::default(),
@@ -214,16 +233,22 @@ impl Router {
     }
     pub fn local() -> Result<Self> {
         let path = model_state::profile_dir("local")?.join(FILE);
-        match fs::symlink_metadata(&path) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Provider::local().map(Self::single);
-            }
-            Ok(m) if m.is_file() && m.len() < 131072 => (),
-            _ => return Err("폐쇄망 서버 설정 파일을 확인하세요.".into()),
+        match saved_servers(&path) {
+            Ok(None) => Provider::local().map(Self::single),
+            Ok(Some(router)) => Ok(router),
+            Err(reason) => Ok(Self {
+                nodes: Vec::new(),
+                state: Mutex::default(),
+                single_catalog: Mutex::default(),
+                monitor: Mutex::default(),
+                scope: "damaged".into(),
+                configured: true,
+                damaged: Some(format!(
+                    "저장된 서버 설정을 읽지 못했습니다. {reason} 원본 파일은 그대로 있습니다: {} · 파일을 고친 뒤 다시 실행하거나 서버를 새로 저장하세요. 새로 저장해도 원본은 같은 폴더에 보관합니다.",
+                    path.display()
+                )),
+            }),
         }
-        let bytes = fs::read(path).map_err(|_| "폐쇄망 서버 설정 읽기 실패")?;
-        let specs = serde_json::from_slice(&bytes).map_err(|_| "servers-v1.json 형식 오류")?;
-        Self::configure(specs, None)
     }
     pub fn configure(specs: Vec<ServerSpec>, old: Option<&Self>) -> Result<Self> {
         if specs.is_empty() {
@@ -310,6 +335,7 @@ impl Router {
             monitor: Mutex::default(),
             scope,
             configured: true,
+            damaged: None,
         })
     }
     pub fn persist(&self) -> Result<()> {
@@ -322,7 +348,16 @@ impl Router {
             .map(|n| &n.spec)
             .collect();
         let data = serde_json::to_vec_pretty(&specs).map_err(|_| "서버 설정 저장 실패")?;
-        model_state::replace_file(&dir, &dir.join(FILE), &data)
+        let path = dir.join(FILE);
+        if saved_servers(&path).is_err() {
+            let time = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis();
+            fs::rename(&path, dir.join(format!("servers-v1.damaged-{time}.json")))
+                .map_err(|_| "손상된 서버 설정을 보관하지 못해 저장하지 않았습니다.")?;
+        }
+        model_state::replace_file(&dir, &path, &data)
     }
     pub fn endpoint(&self) -> &str {
         &self.scope
@@ -417,7 +452,11 @@ impl Router {
                 })
             })
             .collect::<Vec<_>>();
-        json!({"servers":rows,"configured":self.configured})
+        let mut status = json!({"servers":rows,"configured":self.configured});
+        if let Some(message) = &self.damaged {
+            status["settingsError"] = json!(message);
+        }
+        status
     }
     pub fn remember_catalog(&self, catalog: Catalog) {
         if !self.configured {
@@ -444,8 +483,9 @@ impl Router {
     }
     pub fn catalog(&self) -> Result<Catalog> {
         if !self.configured {
-            let mut cache = self.single_catalog.lock().unwrap();
+            // A slow listing must not hold up answers that only need limits.
             let result = self.nodes[0].client.as_ref().unwrap().catalog();
+            let mut cache = self.single_catalog.lock().unwrap();
             match &result {
                 Ok(catalog) => *cache = Some(catalog.clone()),
                 Err(_) => {
@@ -453,6 +493,9 @@ impl Router {
                 }
             }
             return result;
+        }
+        if let Some(message) = &self.damaged {
+            return Err(message.clone());
         }
         let state = self.snapshot(false);
         let mut result = Catalog::new();
@@ -473,6 +516,14 @@ impl Router {
             );
         }
         Ok(result)
+    }
+    #[cfg(feature = "cloud")]
+    pub fn check_key(&self) -> Result<Value> {
+        self.nodes[0]
+            .client
+            .as_ref()
+            .map_err(Clone::clone)?
+            .check_key()
     }
     pub fn models(&self) -> Result<Vec<String>> {
         Ok(self.catalog()?.into_keys().collect())
@@ -515,6 +566,9 @@ impl Router {
                 limits,
                 info: None,
             });
+        }
+        if let Some(message) = &self.damaged {
+            return Err(message.clone());
         }
         let mut state = self.snapshot(false);
         if !is_auto(model)
@@ -580,6 +634,18 @@ impl Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn at_most_sixteen_servers_are_accepted() {
+        let specs = |count: usize| {
+            let list = (0..count)
+                .map(|i| json!({"name":format!("s{i}"),"url":format!("http://127.0.0.1:{}/v1", 9000 + i)}))
+                .collect::<Vec<_>>();
+            serde_json::from_value(json!(list)).unwrap()
+        };
+        assert!(Router::configure(specs(16), None).is_ok());
+        assert!(Router::configure(specs(17), None).is_err_and(|e| e.contains("16대")));
+    }
+
     #[test]
     fn pooled_http_credentials_cannot_be_saved_or_restored() {
         let old = Router::single(Provider::intranet("http://127.0.0.1/v1", None).unwrap());

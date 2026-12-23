@@ -3,15 +3,17 @@ pub(crate) mod network;
 use crate::{
     Result,
     mcp::{Client, Config},
+    transport::Check,
 };
 use managed::{Mode, Source};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     sync::Mutex,
+    thread,
 };
 
 #[derive(Deserialize)]
@@ -50,6 +52,34 @@ pub struct Registry {
     root: PathBuf,
     skill_errors: usize,
     server_count: usize,
+    // Names the user registered, including disabled and failed entries.
+    known_skills: BTreeSet<String>,
+    known_servers: BTreeSet<String>,
+}
+
+// A server to start. Processes and handshakes run side by side, and the results
+// are registered in the original order.
+struct Start {
+    id: String,
+    server: managed::Server,
+    env: BTreeMap<String, String>,
+    allowed: Vec<String>,
+    manual: bool,
+    confirm: bool,
+}
+impl Start {
+    fn open(&self, profile: &str, check: &Check<'_>) -> Result<(Client, Vec<Value>)> {
+        let mut client = self.server.connect(profile, &self.env, check)?;
+        let tools = client.list(check)?;
+        Ok((client, tools))
+    }
+}
+
+// macOS and archives may store "회의" as separate letters. Compare one form.
+fn compose(name: &str) -> String {
+    icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+        .normalize(name)
+        .into_owned()
 }
 
 fn valid(name: &str) -> bool {
@@ -88,9 +118,34 @@ fn parse_skill(raw: &str) -> Result<(Header, &str)> {
 fn requested(prompt: &str, prefix: char, id: &str) -> bool {
     prompt
         .split_whitespace()
-        .any(|w| w.trim_end_matches([',', '.']).strip_prefix(prefix) == Some(id))
+        .filter_map(|w| w.trim_end_matches([',', '.']).strip_prefix(prefix))
+        .any(|name| name == id || compose(name) == id)
+}
+// Words that look like an explicit extension, before knowing what is registered.
+pub fn tagged(prompt: &str) -> impl Iterator<Item = (char, &str)> {
+    prompt.split_whitespace().filter_map(|word| {
+        let word = word.trim_end_matches([',', '.']);
+        let prefix = word.chars().next().filter(|c| matches!(c, '@' | '$'))?;
+        let id = &word[1..];
+        (valid(id) && id.starts_with(char::is_alphabetic) && (prefix == '$' || id.contains('.')))
+            .then_some((prefix, id))
+    })
 }
 impl Registry {
+    // "$HOME" or "@name.surname" is ordinary text. Only a registered name is
+    // an instruction to use it, even if it is turned off or failed to start.
+    pub fn designated<'a>(&'a self, prompt: &'a str) -> impl Iterator<Item = (char, &'a str)> {
+        tagged(prompt).filter(|(prefix, id)| match prefix {
+            '$' => self.skills.contains_key(*id) || self.known_skills.contains(*id),
+            _ => {
+                self.tools.contains_key(*id)
+                    || self.known_servers.contains(*id)
+                    || id
+                        .split_once('.')
+                        .is_some_and(|(server, _)| self.known_servers.contains(server))
+            }
+        })
+    }
     pub fn check_selection(&self, id: &str, prompt: &str) -> Result<()> {
         self.instructions(id)?;
         if id == "vibdle-core" || (self.skills[id].manual && !requested(prompt, '$', id)) {
@@ -116,7 +171,8 @@ impl Registry {
         reg.skill("brief", include_str!("../skills/brief/SKILL.md"))?;
         Ok(reg)
     }
-    pub fn load(profile: &str) -> Result<Self> {
+    pub fn load(profile: &str, check: &Check<'_>) -> Result<Self> {
+        check()?;
         let root = crate::model_state::profile_dir(profile)?;
         let mut reg = Self::builtin()?;
         reg.root = root;
@@ -129,7 +185,8 @@ impl Registry {
                 if !entry.file_type().is_ok_and(|t| t.is_dir()) {
                     continue;
                 }
-                let name = entry.file_name().to_string_lossy().into_owned();
+                let name = compose(&entry.file_name().to_string_lossy());
+                reg.known_skills.insert(name.clone());
                 if let Err(e) = read_file(&entry.path().join("SKILL.md"), 65536)
                     .and_then(|raw| reg.skill(&name, &raw))
                 {
@@ -162,22 +219,57 @@ impl Registry {
             },
         );
         reg.server_count = servers.len();
+        reg.known_servers.extend(servers.keys().cloned());
+        let mut starts = Vec::new();
         for (name, config) in servers {
-            if let Err(error) = reg.connect(&name, &config) {
-                reg.warnings.push(format!("{name} · {error}"));
+            match Self::local(name.clone(), config) {
+                Ok(start) => starts.push(start),
+                Err(error) => reg.warnings.push(format!("{name} · {error}")),
             }
         }
         for (id, entry) in managed::read(&reg.root)?.entries {
+            match entry.source {
+                Source::Skill { .. } => reg.known_skills.insert(id.clone()),
+                Source::Mcp { .. } => reg.known_servers.insert(id.clone()),
+                Source::Rest { .. } => reg.known_servers.insert(format!("rest.{id}")),
+            };
             if entry.mode == Mode::Off {
                 continue;
             }
-            if let Err(error) = reg.add(profile, &id, entry) {
-                reg.warnings.push(format!("{id} · {error}"));
+            match reg.add(profile, &id, entry, &starts) {
+                Ok(start) => starts.extend(start),
+                Err(error) => reg.warnings.push(format!("{id} · {error}")),
+            }
+        }
+        let opened = thread::scope(|scope| {
+            let handles: Vec<_> = starts
+                .iter()
+                .map(|start| scope.spawn(|| start.open(profile, check)))
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| {
+                    h.join()
+                        .unwrap_or_else(|_| Err("MCP 통신 초기화 실패".into()))
+                })
+                .collect::<Vec<_>>()
+        });
+        check()?;
+        for (start, result) in starts.into_iter().zip(opened) {
+            match result {
+                Ok((client, tools)) => reg.register(start, client, &tools),
+                Err(error) => reg.warnings.push(format!("{} · {error}", start.id)),
             }
         }
         Ok(reg)
     }
-    fn add(&mut self, profile: &str, id: &str, entry: managed::Entry) -> Result<()> {
+    fn add(
+        &mut self,
+        profile: &str,
+        id: &str,
+        entry: managed::Entry,
+        starts: &[Start],
+    ) -> Result<Option<Start>> {
         if id != entry.id || !valid(id) {
             return Err("항목 이름 오류".into());
         }
@@ -195,17 +287,18 @@ impl Registry {
                 allowed_tools,
                 confirm,
             } => {
-                if self.clients.contains_key(id) || id == "rest" || self.server_count >= 17 {
+                if starts.iter().any(|s| s.id == id) || id == "rest" || self.server_count >= 17 {
                     return Err("MCP 서버 이름 중복 또는 서버 16개 초과".into());
                 }
                 self.server_count += 1;
-                self.register(
-                    id,
-                    server.connect(profile)?,
-                    &allowed_tools,
+                return Ok(Some(Start {
+                    id: id.into(),
+                    server,
+                    env: BTreeMap::new(),
+                    allowed: allowed_tools,
                     manual,
                     confirm,
-                )?;
+                }));
             }
             Source::Rest {
                 endpoint,
@@ -232,11 +325,12 @@ impl Registry {
                 );
             }
         }
-        Ok(())
+        Ok(None)
     }
     fn skill(&mut self, folder: &str, source: &str) -> Result<()> {
         let raw = source.replace("\r\n", "\n");
-        let (h, body) = parse_skill(&raw)?;
+        let (mut h, body) = parse_skill(&raw)?;
+        h.name = compose(&h.name);
         if h.name != folder
             || !valid(folder)
             || self.skills.contains_key(folder)
@@ -256,32 +350,35 @@ impl Registry {
         );
         Ok(())
     }
-    fn connect(&mut self, server: &str, config: &Config) -> Result<()> {
-        if !valid(server)
-            || server.contains('.')
+    fn local(id: String, config: Config) -> Result<Start> {
+        if !valid(&id)
+            || id.contains('.')
             || config.allowed_tools.is_empty()
             || !Path::new(&config.command).is_absolute()
         {
             return Err("서버 이름, 실행 파일 절대 경로와 allowedTools를 확인하세요.".into());
         }
-        self.register(
-            server,
-            Client::connect(config)?,
-            &config.allowed_tools,
-            false,
-            false,
-        )
+        Ok(Start {
+            id,
+            server: managed::Server::Stdio {
+                command: config.command,
+                args: config.args,
+            },
+            env: config.env,
+            allowed: config.allowed_tools,
+            manual: false,
+            confirm: false,
+        })
     }
-    fn register(
-        &mut self,
-        server: &str,
-        mut client: Client,
-        allowed: &[String],
-        manual: bool,
-        confirm: bool,
-    ) -> Result<()> {
-        let tools = client.list()?;
-        for name in allowed {
+    fn register(&mut self, start: Start, client: Client, tools: &[Value]) {
+        let Start {
+            id: server,
+            allowed,
+            manual,
+            confirm,
+            ..
+        } = start;
+        for name in &allowed {
             let Some(t) = tools
                 .iter()
                 .find(|v| v["name"] == *name && valid(name) && v["inputSchema"].is_object())
@@ -296,7 +393,7 @@ impl Registry {
                     manual,
                     confirm: confirm || t["annotations"]["destructiveHint"] == true,
                     rest: None,
-                    server: server.into(),
+                    server: server.clone(),
                     name: name.clone(),
                     description: t["description"]
                         .as_str()
@@ -308,8 +405,7 @@ impl Registry {
                 },
             );
         }
-        self.clients.insert(server.into(), Mutex::new(client));
-        Ok(())
+        self.clients.insert(server, Mutex::new(client));
     }
     pub fn catalog(&self, prompt: Option<&str>) -> Value {
         let tools = self
@@ -389,16 +485,16 @@ impl Registry {
         }
         Ok(())
     }
-    pub fn call(&self, id: &str, args: &Value) -> Result<Value> {
+    pub fn call(&self, id: &str, args: &Value, check: &Check<'_>) -> Result<Value> {
         self.validate(id, args)?;
         let tool = &self.tools[id];
         if let Some((conn, method)) = &tool.rest {
-            return conn.rest(method, args);
+            return conn.rest(method, args, check);
         }
         self.clients[&tool.server]
             .lock()
             .map_err(|_| "MCP 세션 오류")?
-            .call(&tool.name, args)
+            .call(&tool.name, args, check)
     }
 }
 
@@ -428,6 +524,36 @@ mod tests {
         assert!(!reg.catalog(None).to_string().contains("PRIVATE BODY"));
         assert_eq!(reg.instructions("test").unwrap(), "PRIVATE BODY");
         assert!(reg.instructions("../test").is_err());
-        assert!(reg.call("unlisted", &json!({})).is_err());
+        assert!(reg.call("unlisted", &json!({}), &|| Ok(())).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn destructive_tools_always_need_approval() {
+        let mut registry = Registry::default();
+        for (id, hint) in [("danger", "true"), ("safe", "false")] {
+            let tool = format!(
+                r#"{{"name":"run","inputSchema":{{"type":"object"}},"annotations":{{"destructiveHint":{hint}}}}}"#
+            );
+            let config = crate::mcp::tests::script(&tool, "true");
+            let start = Registry::local(id.into(), config).unwrap();
+            let (client, tools) = start.open("local", &|| Ok(())).unwrap();
+            registry.register(start, client, &tools);
+        }
+        let ask = |id: &str| registry.approval(id, &json!({}), false);
+        assert_eq!(ask("danger.run").unwrap()["tool"], "danger.run");
+        assert!(ask("safe.run").is_none());
+        // Attachments and guided steps ask even for a harmless tool.
+        assert!(registry.approval("safe.run", &json!({}), true).is_some());
+    }
+    #[test]
+    fn names_match_in_either_unicode_form() {
+        let separate = "\u{1112}\u{116c}\u{110b}\u{1174}";
+        assert_eq!(compose(separate), "회의");
+        let mut registry = Registry::default();
+        let source = format!("---\nname: {separate}\ndescription: 회의록\n---\n본문");
+        registry.skill("회의", &source).unwrap();
+        assert!(registry.check_selection("회의", "$회의 정리").is_ok());
+        assert_eq!(registry.designated("$회의 정리").count(), 1);
     }
 }

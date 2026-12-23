@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
@@ -32,7 +32,7 @@ pub(super) struct Session {
     connection: Option<(Cloud, Arc<Router>)>,
     history: History,
     keys: BTreeMap<Cloud, Key>,
-    vault: Option<Box<dyn Vault>>,
+    vault: Option<Arc<dyn Vault>>,
     unreadable: BTreeSet<Cloud>,
     pub(super) revision: u64,
 }
@@ -102,7 +102,7 @@ impl Session {
             connection,
             history: History::default(),
             keys,
-            vault,
+            vault: vault.map(Arc::from),
             unreadable,
             revision: 0,
         })
@@ -185,7 +185,7 @@ impl Session {
         Ok(json!({"saved": true}))
     }
 
-    pub fn apply(&mut self, body: &[u8]) -> Result<Value> {
+    fn prepare(&self, body: &[u8]) -> Result<Prepared> {
         let Edit {
             provider,
             key_revision,
@@ -193,88 +193,158 @@ impl Session {
             remember,
         } = decode(body)?;
         self.check(key_revision)?;
-        let edit = key.as_deref().map(str::trim);
         let existing = self.keys.get(&provider);
-        let value = match edit {
-            Some("") => None,
-            Some(s) if Cloud::valid_key(s) => Some(s),
-            Some(_) => return Err(Error::message(400, "API 키 형식을 확인하세요.")),
-            None => Some(
-                existing
-                    .ok_or_else(|| Error::message(400, "먼저 API 키를 등록하세요."))?
-                    .value
-                    .as_str(),
-            ),
-        };
-        // Prepare the connection before writing anything. Failed vault operations
-        // leave both the previous router and browser revision untouched.
-        let selected = value.map(|_| provider).or_else(|| self.selected());
-        let connection = selected
-            .map(|active| {
-                let key = if active == provider {
-                    value.map(str::to_owned)
-                } else {
-                    self.keys.get(&active).map(|k| k.value.clone())
-                };
-                Self::connect(active, key).map_err(upstream_error)
-            })
-            .transpose()?;
         let saved = existing.is_some_and(|k| k.source == Source::Saved);
-        let store = || {
-            self.vault
-                .as_deref()
-                .ok_or_else(|| Error::message(503, "이 기기의 보안 저장소를 사용할 수 없어요."))
-        };
-        match edit {
-            None => {} // Switching providers never writes credentials.
-            Some("") => {
-                if saved {
-                    store()?.delete(provider).map_err(|_| {
-                        Error::message(503, "저장한 API 키를 지우지 못했어요. 보안 저장소의 잠금과 접근 권한을 확인하세요.")
-                    })?;
-                }
-                self.keys.remove(&provider);
+        let change = match key.as_deref().map(str::trim) {
+            // Switching providers never writes credentials.
+            None if existing.is_none() => {
+                return Err(Error::message(400, "먼저 API 키를 등록하세요."));
+            }
+            None => Change::Switch,
+            Some("") => Change::Forget { saved },
+            Some(key) if !Cloud::valid_key(key) => {
+                return Err(Error::message(400, "API 키 형식을 확인하세요."));
             }
             Some(key) => {
-                let source = if remember.unwrap_or(self.vault.is_some()) {
-                    store()?.save(provider, key).map_err(|_| {
-                        Error::message(503, "API 키를 저장하지 못했어요. 보안 저장소의 잠금과 접근 권한을 확인하세요.")
-                    })?;
-                    self.unreadable.remove(&provider);
-                    Source::Saved
-                } else if saved {
+                let remember = remember.unwrap_or(self.vault.is_some());
+                if !remember && saved {
                     return Err(Error::message(
                         400,
                         "임시 키를 사용하려면 기존에 저장한 키를 먼저 지워 주세요.",
                     ));
+                }
+                Change::Set {
+                    key: key.to_owned(),
+                    remember,
+                }
+            }
+        };
+        if self.vault.is_none()
+            && matches!(
+                change,
+                Change::Forget { saved: true } | Change::Set { remember: true, .. }
+            )
+        {
+            return Err(Error::message(
+                503,
+                "이 기기의 보안 저장소를 사용할 수 없어요.",
+            ));
+        }
+        // Prepare the connection before writing anything. Failed vault operations
+        // leave both the previous router and browser revision untouched.
+        let selected = if matches!(change, Change::Forget { .. }) {
+            self.selected()
+        } else {
+            Some(provider)
+        };
+        let connection = selected
+            .map(|active| {
+                let key = match &change {
+                    Change::Set { key, .. } if active == provider => Some(key.clone()),
+                    Change::Forget { .. } if active == provider => None,
+                    _ => self.keys.get(&active).map(|k| k.value.clone()),
+                };
+                Self::connect(active, key).map_err(upstream_error)
+            })
+            .transpose()?;
+        Ok(Prepared {
+            provider,
+            change,
+            connection,
+            vault: self.vault.clone(),
+            revision: self.revision,
+        })
+    }
+
+    fn commit(&mut self, edit: Prepared) -> Result<Value> {
+        self.check(Some(edit.revision))?;
+        let provider = edit.provider;
+        let forgot = matches!(edit.change, Change::Forget { .. });
+        match edit.change {
+            Change::Switch => {}
+            Change::Forget { .. } => {
+                self.keys.remove(&provider);
+            }
+            Change::Set { key, remember } => {
+                let source = if remember {
+                    self.unreadable.remove(&provider);
+                    Source::Saved
                 } else {
                     Source::Session
                 };
-                self.keys.insert(
-                    provider,
-                    Key {
-                        value: key.to_owned(),
-                        source,
-                    },
-                );
+                self.keys.insert(provider, Key { value: key, source });
             }
         }
-        self.connection = connection;
+        self.connection = edit.connection;
         self.revision += 1;
-        let result = (edit != Some("")).then(|| self.history.remember(provider, None));
+        let result = (!forgot).then(|| self.history.remember(provider, None));
         let mut status = self.status();
         if let Some(Err(error)) = result {
             status["selectionError"] = json!(error);
         }
         Ok(status)
     }
+
+    #[cfg(test)]
+    fn apply(&mut self, body: &[u8]) -> Result<Value> {
+        let edit = self.prepare(body)?;
+        edit.store()?;
+        self.commit(edit)
+    }
+}
+
+enum Change {
+    Switch,
+    Forget { saved: bool },
+    Set { key: String, remember: bool },
+}
+
+struct Prepared {
+    provider: Cloud,
+    change: Change,
+    connection: Option<(Cloud, Arc<Router>)>,
+    vault: Option<Arc<dyn Vault>>,
+    revision: u64,
+}
+impl Prepared {
+    fn store(&self) -> Result<()> {
+        let Some(vault) = self.vault.as_deref() else {
+            return Ok(());
+        };
+        match &self.change {
+            Change::Forget { saved: true } => vault.delete(self.provider).map_err(|_| {
+                Error::message(
+                    503,
+                    "저장한 API 키를 지우지 못했어요. 보안 저장소의 잠금과 접근 권한을 확인하세요.",
+                )
+            }),
+            Change::Set {
+                key,
+                remember: true,
+            } => vault.save(self.provider, key).map_err(|_| {
+                Error::message(
+                    503,
+                    "API 키를 저장하지 못했어요. 보안 저장소의 잠금과 접근 권한을 확인하세요.",
+                )
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+// The OS may hold a vault call open while it asks the user for permission.
+// Other tabs keep answering meanwhile. Key edits themselves run one at a time.
+pub fn apply(session: &Mutex<Session>, body: &[u8]) -> Result<Value> {
+    static EDITS: Mutex<()> = Mutex::new(());
+    let _edit = EDITS.lock().unwrap_or_else(|e| e.into_inner());
+    let edit = session.lock().unwrap().prepare(body)?;
+    edit.store()?;
+    session.lock().unwrap().commit(edit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use std::sync::Mutex;
 
     #[derive(Clone, Default)]
     struct TestVault {
@@ -350,7 +420,7 @@ mod tests {
         assert_eq!(next.status()["providers"][1]["source"], "saved");
         assert!(!next.status().to_string().contains("dummy-"));
         vault.locked = true;
-        next.vault = Some(Box::new(vault.clone()));
+        next.vault = Some(Arc::new(vault.clone()));
         let previous = next.connection().ok().unwrap().1;
         for key in ["dummy-replacement", ""] {
             let edit = json!({"provider":"openai","key":key});
@@ -370,6 +440,43 @@ mod tests {
         assert!(unlocked.apply(br#"{"provider":"openai","key":""}"#).is_ok());
         assert!(vault.entries.lock().unwrap().is_empty());
         assert_eq!(load(&vault).keys[&Cloud::OpenAI].value, "dummy-env");
+    }
+
+    #[test]
+    fn a_waiting_key_store_does_not_block_status() {
+        use std::sync::mpsc;
+        struct Slow(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+        impl Vault for Slow {
+            fn name(&self) -> &'static str {
+                "Slow"
+            }
+            fn read(&self, _: Cloud) -> std::result::Result<Option<String>, ()> {
+                Ok(None)
+            }
+            fn save(&self, _: Cloud, _: &str) -> std::result::Result<(), ()> {
+                self.0.send(()).unwrap();
+                self.1.lock().unwrap().recv().map_err(|_| ())
+            }
+            fn delete(&self, _: Cloud) -> std::result::Result<(), ()> {
+                Ok(())
+            }
+        }
+        let (entered, waiting) = mpsc::channel();
+        let (release, permission) = mpsc::channel();
+        let session = Session::load(
+            Some(Cloud::OpenRouter),
+            Some(Box::new(Slow(entered, Mutex::new(permission)))),
+            |_| None,
+        );
+        let session = Mutex::new(session.unwrap());
+        std::thread::scope(|scope| {
+            let edit = scope.spawn(|| apply(&session, br#"{"key":"dummy-slow"}"#).is_ok());
+            waiting.recv().unwrap();
+            assert_eq!(session.try_lock().unwrap().status()["keyConfigured"], false);
+            release.send(()).unwrap();
+            assert!(edit.join().unwrap());
+        });
+        assert_eq!(session.lock().unwrap().status()["keyConfigured"], true);
     }
 
     #[test]

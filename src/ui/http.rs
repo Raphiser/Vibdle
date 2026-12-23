@@ -10,6 +10,8 @@ const HEADER_LIMIT: usize = 16 * 1024;
 const BODY_LIMIT: usize = 1024 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+const LOCKED: &str = "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Vibdle</title><body style=\"font:16px/1.6 system-ui;max-width:34em;margin:15vh auto;padding:0 1em\"><h1 style=\"font-size:1.3em\">이 주소로는 Vibdle을 열 수 없습니다</h1><p>실행 창에 표시된 최신 주소를 <code>?key=</code> 뒤까지 모두 복사해 여세요. 주소는 한 번만 쓸 수 있고, 연결된 브라우저에서는 새로고침해도 유지됩니다.</p><p lang=\"en\">Copy the latest full address from the Vibdle command window, including the part after <code>?key=</code>. Each address works once.</p></body></html>";
+
 pub struct Error(pub u16, pub Cow<'static, str>);
 
 impl Error {
@@ -26,9 +28,21 @@ pub enum Method {
     Post,
 }
 
+// The page carries the API token, so only the browser that opened the one-time
+// launch address may read it. Cookies ignore ports, hence the port in the name.
+pub struct Session {
+    pub host: String,
+    pub origin: String,
+    pub token: String,
+    pub cookie_name: String,
+    pub cookie: String,
+}
+
 pub struct Request {
     pub method: Method,
     pub path: String,
+    // The request carries this session's cookie.
+    pub signed_in: bool,
     pub body: Vec<u8>,
 }
 
@@ -43,7 +57,7 @@ fn header<'a>(headers: &[httparse::Header<'a>], name: &str) -> Result<Option<&'a
     Ok(value)
 }
 
-fn matches_token(actual: &[u8], expected: &[u8]) -> bool {
+pub fn matches_token(actual: &[u8], expected: &[u8]) -> bool {
     actual.len() == expected.len()
         && actual
             .iter()
@@ -76,7 +90,13 @@ fn read(stream: &mut TcpStream, bytes: &mut [u8], deadline: Instant) -> Result<u
 }
 
 impl Request {
-    pub fn read(stream: &mut TcpStream, host: &str, origin: &str, token: &str) -> Result<Self> {
+    pub fn read(stream: &mut TcpStream, session: &Session) -> Result<Self> {
+        let Session {
+            host,
+            origin,
+            token,
+            ..
+        } = session;
         let deadline = Instant::now() + IO_TIMEOUT;
         let mut bytes = [0; HEADER_LIMIT];
         let mut length = 0usize;
@@ -163,6 +183,14 @@ impl Request {
         if length - header_end > body_len {
             return Err(Error::message(400, "요청 본문 길이가 일치하지 않습니다."));
         }
+        let signed_in = header(headers, "cookie")?.is_some_and(|cookies| {
+            cookies.split(|b| *b == b';').any(|pair| {
+                pair.trim_ascii()
+                    .strip_prefix(session.cookie_name.as_bytes())
+                    .and_then(|rest| rest.strip_prefix(b"="))
+                    .is_some_and(|value| matches_token(value, session.cookie.as_bytes()))
+            })
+        });
         let path = path.to_owned();
         let mut body = bytes[header_end..length].to_vec();
         let mut received = body.len();
@@ -170,13 +198,19 @@ impl Request {
         while received < body.len() {
             received += read(stream, &mut body[received..], deadline)?;
         }
-        Ok(Self { method, path, body })
+        Ok(Self {
+            method,
+            path,
+            signed_in,
+            body,
+        })
     }
 }
 
 pub struct Response {
     code: u16,
     content_type: &'static str,
+    headers: String,
     body: Cow<'static, [u8]>,
 }
 
@@ -185,8 +219,34 @@ impl Response {
         Self {
             code: 200,
             content_type,
+            headers: String::new(),
             body: body.into(),
         }
+    }
+
+    // Trade the launch secret for a cookie that scripts cannot read, and take
+    // the secret out of the address bar and history.
+    pub fn start_session(session: Option<&Session>) -> Self {
+        let mut response = Self::content("text/plain; charset=utf-8", b"".as_slice());
+        response.code = 303;
+        response.headers = "Location: /\r\n".into();
+        if let Some(Session {
+            cookie_name,
+            cookie,
+            ..
+        }) = session
+        {
+            response.headers.push_str(&format!(
+                "Set-Cookie: {cookie_name}={cookie}; Path=/; HttpOnly; SameSite=Strict\r\n"
+            ));
+        }
+        response
+    }
+
+    pub fn locked() -> Self {
+        let mut response = Self::content("text/html; charset=utf-8", LOCKED.as_bytes());
+        response.code = 403;
+        response
     }
 
     pub fn json(value: Value) -> Self {
@@ -198,12 +258,15 @@ impl Response {
 
     pub fn write(result: Result<Self>, stream: &mut TcpStream) -> io::Result<()> {
         let response = result.unwrap_or_else(|Error(code, message)| {
-            let mut response = Self::json(json!({ "error": message }));
+            let mut response = Self::json(
+                json!({ "error": message, "errorKind": crate::failure::kind(&message) }),
+            );
             response.code = code;
             response
         });
         let status = match response.code {
             200 => "200 OK",
+            303 => "303 See Other",
             400 => "400 Bad Request",
             403 => "403 Forbidden",
             404 => "404 Not Found",
@@ -224,9 +287,10 @@ impl Response {
             Referrer-Policy: no-referrer\r\nCross-Origin-Resource-Policy: same-origin\r\n\
             X-DNS-Prefetch-Control: off\r\n\
             Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; \
-            worker-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n\r\n",
+            worker-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'\r\n{}\r\n",
             response.content_type,
             response.body.len(),
+            response.headers,
         );
         let deadline = Instant::now() + IO_TIMEOUT;
         for mut bytes in [headers.as_bytes(), &response.body] {
@@ -255,7 +319,9 @@ pub fn stream(
         |value: Value| writeln!(stream, "{value}").map_err(|_| "브라우저 연결 종료".to_string());
     let last = match run(&mut emit) {
         Ok(data) => json!({"result":data}),
-        Err(Error(_, message)) => json!({"error":message}),
+        Err(Error(_, message)) => {
+            json!({"error":message,"errorKind":crate::failure::kind(&message)})
+        }
     };
     writeln!(stream, "{last}")
 }

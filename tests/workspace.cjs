@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const assert = require('node:assert/strict');
+const { launch } = require('./launch.cjs');
 const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'vibdle-workspace-'));
 const shots = 'output/playwright/workspace';
 fs.mkdirSync(shots, { recursive: true });
@@ -386,8 +387,8 @@ async function app(profile, saved, multiple = false) {
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   children.push(child);
-  const url = (await once(child.stdout, 'data'))[0].toString().trim();
-  assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/$/);
+  const { url, cookie } = await launch((await once(child.stdout, 'data'))[0]);
+  await page.context().addCookies([cookie]);
   return url;
 }
 const btn = (name) => page.getByRole('button', { name, exact: true });
@@ -529,8 +530,8 @@ async function check() {
   await click('담당자 확인 수정');
   assert.match(await q('#prompt').inputValue(), /담당자를 정리/);
   await click('업무 양식');
-  page.once('dialog', (d) => d.accept());
   await click('삭제');
+  await q('.ext-confirm').getByText('삭제', { exact: true }).click();
   await btn('삭제').waitFor({ state: 'hidden' });
   await page.keyboard.press('Escape');
   ok('고급 설정 전환, 양식 저장·복원·편집·삭제');
@@ -747,7 +748,7 @@ async function check() {
     .filter({ hasText: /답변을 받는 중 화면이 닫혔어요|답변 연결이 끊겼어요/ })
     .first()
     .waitFor();
-  assert.equal(await q('.bubble').last().innerText(), '지연 시험');
+  assert.match(await q('.bubble').last().innerText(), /지연 시험$/);
   ok('요청 중 새로고침 시 원 질문과 중단 안내 복원');
   // The reload test leaves a slow provider response in flight. Isolate that
   // process before checking follow-up call counts against the shared mock.
@@ -1617,15 +1618,21 @@ async function check() {
   );
   ok('선택한 편집에 대한 불필요한 재질문은 보완 후 재검토하고 세 번 이내에 저장');
   await fresh();
+  const beforeCriteria = suggestions.length;
   await send('완료 요건 실험');
   await answered();
   assert.deepEqual(await page.evaluate(() => reviewContext(activeChat()).criteria), ['회의 시각', '준비물']);
   assert(!calls.at(-1).messages[0].content.includes('회의 시각'));
   assert(lastPrompt().includes('회의 시각'));
-  assert.deepEqual(JSON.parse(suggestions.at(-1).messages.at(-1).content.split('\n')[0]).criteria, [
-    '회의 시각',
-    '준비물',
-  ]);
+  const proposals = suggestions.slice(beforeCriteria).map(s => JSON.parse(s.messages.at(-1).content.split('\n')[0]));
+  assert.deepEqual(proposals[0].criteria, ['회의 시각', '준비물']);
+  assert.match(proposals[0].answer, /매출표/);
+  // If the initial suggestions failed screening, the recovery pass should
+  // work from the original request, without copying the model's assumptions.
+  assert.equal(proposals.length, 2);
+  assert.equal(proposals[1].request, '완료 요건 실험');
+  assert.equal(proposals[1].criteria, undefined);
+  assert.equal(proposals[1].answer, undefined);
   finalResponses.push('통과', '통과\n1|없는 날짜\n2|매출표', '통과\n1|L3\n2|L7');
   const checked = page.waitForEvent('download');
   await saveLatest();
@@ -1784,6 +1791,7 @@ async function check() {
   await visible('.guide-edit');
   ok('첫 단문은 본문만 요청하고 글자 수와 선택형 추가 요청을 표시');
   const home = await app('api');
+  await page.route(home + 'api/key/check', (r) => r.fulfill({ json: { valid: true, limitReached: false } }));
   await page.route(home + 'api/models', (r) => r.fulfill({ json: { models: ['test-model'] } }));
   let charges = 0;
   await page.route(home + 'api/work/stream', (r) => {

@@ -185,7 +185,7 @@ main {
   margin-bottom: auto;
 }
 #shell:not(.technical) .composer {
-  border-color: color-mix(in srgb, var(--accent-line) 54%, var(--line));
+  border-color: var(--field);
   padding: 11px 16px 10px;
   box-shadow:
     0 10px 35px -14px #6c50cb26,
@@ -571,6 +571,16 @@ main:not(.at-home) :is(#examples, #walk) {
     .answer-actions button
   ) {
   font-size: 18px;
+}
+/* Dialogs sit outside the shell. */
+.large-text dialog :is(p, li, label, input, textarea, select, button, summary, small),
+#shell.large-text .guide :is(p, small, button) {
+  font-size: 18px;
+}
+.large-text .personal-message,
+.large-text #personalPrompt,
+.large-text #personalMessages :is(p, div, button) {
+  font-size: 19px;
 }
 #shell.large-text .foot {
   font-size: 14px;

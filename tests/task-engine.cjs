@@ -330,6 +330,16 @@ function revise(base, edit, previous, draft, plan = {}) {
   return E.apply(E.reduce(base, { edit }), plan, [], draft, edit, previous);
 }
 
+test('단어 교체 검사는 이전 값과 새 값을 모두 보존한다', () => {
+  const goal = '제목마다 ‘봄’을 넣어 줘.';
+  const edit = '‘봄’만 ‘가을’로 바꿔 줘.';
+  const check = '‘봄’이 ‘가을’로 바뀌어야 한다';
+  const base = compile(goal, [], '봄 산책');
+  const t = E.reduce(base, {edit, checks: [check]});
+  E.apply(t, null, [], '가을 산책', edit, '봄 산책');
+  assert(t.checks.includes(check), t.checks);
+});
+
 test('자료·계산 재료·번역 원문·형식명은 문구나 순서 규칙으로 강제하지 않는다', () => {
   for (const [goal, draft, rules] of [
     [

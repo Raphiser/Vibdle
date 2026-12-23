@@ -27,6 +27,7 @@ use std::{
         atomic::{AtomicUsize, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const HTML: &str = include_str!("../ui/index.html");
@@ -173,7 +174,7 @@ impl Profile {
         match (self, body) {
             (Self::Local(_), _) => Err(Error::message(404, "이 연결에는 키 설정 기능이 없습니다.")),
             #[cfg(feature = "cloud")]
-            (Self::Cloud(state), body) => state.lock().unwrap().apply(body),
+            (Self::Cloud(state), body) => cloud::apply(state, body),
         }
     }
 }
@@ -210,6 +211,8 @@ struct AgentBatch {
     active: bool,
     states: Vec<&'static str>,
     routes: Vec<Value>,
+    // Finished answers, so that a stopped batch keeps what it already has.
+    results: Vec<Value>,
     batch_id: Option<u32>,
 }
 
@@ -219,6 +222,21 @@ impl AgentBatch {
         if !self.routes.is_empty() {
             data["routes"] = json!(self.routes);
             data["batchId"] = json!(self.batch_id);
+        }
+        data
+    }
+    // Send each finished answer once. The browser lists those it already holds.
+    fn snapshot_after(&self, known: &[usize]) -> Value {
+        let mut data = self.snapshot();
+        let fresh: serde_json::Map<_, _> = self
+            .results
+            .iter()
+            .enumerate()
+            .filter(|(i, result)| !result.is_null() && !known.contains(i))
+            .map(|(i, result)| (i.to_string(), result.clone()))
+            .collect();
+        if !fresh.is_empty() {
+            data["results"] = fresh.into();
         }
         data
     }
@@ -234,6 +252,7 @@ impl<'a> BatchGuard<'a> {
         }
         state.states = vec!["queued"; count];
         state.routes = vec![Value::Null; count];
+        state.results = vec![Value::Null; count];
         state.batch_id = None;
         state.active = true;
         Ok(Self(batch))
@@ -241,6 +260,11 @@ impl<'a> BatchGuard<'a> {
 
     fn set(&self, index: usize, state: &'static str) {
         self.0.lock().unwrap().states[index] = state;
+    }
+    fn finished(&self, index: usize, state: &'static str, reply: &Value) {
+        let mut batch = self.0.lock().unwrap();
+        batch.states[index] = state;
+        batch.results[index] = reply.clone();
     }
     fn assigned(&self, index: usize, destination: Value) {
         let mut batch = self.0.lock().unwrap();
@@ -260,15 +284,17 @@ impl Drop for BatchGuard<'_> {
 struct Decision {
     id: String,
     allow: bool,
+    // Ask for more time to read the request. Nothing runs yet.
+    #[serde(default)]
+    extend: bool,
 }
 struct Server {
     requests: requests::Requests,
-    approvals: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<bool>>>,
+    approvals: Mutex<std::collections::HashMap<String, std::sync::mpsc::Sender<Option<bool>>>>,
     profile: Profile,
     name: String,
-    host: String,
-    origin: String,
-    token: String,
+    session: http::Session,
+    launch: Mutex<String>,
     html: Vec<u8>,
     batch: Mutex<AgentBatch>,
     upstream: Slots,
@@ -394,6 +420,63 @@ fn validate_model(model: &str) -> Result<()> {
     Ok(())
 }
 
+const APPROVAL_WAIT: Duration = Duration::from_secs(120);
+const APPROVAL_EXTENSIONS: usize = 4;
+
+// Silence is never consent: an expired, closed or cancelled request runs nothing.
+fn decision(
+    answer: &std::sync::mpsc::Receiver<Option<bool>>,
+    wait: Duration,
+    current: &dyn Fn() -> crate::Result<()>,
+) -> crate::Result<bool> {
+    use std::sync::mpsc::RecvTimeoutError::Timeout;
+    let mut deadline = Instant::now() + wait;
+    let mut extensions = 0;
+    while Instant::now() < deadline {
+        current()?;
+        match answer.recv_timeout(Duration::from_millis(250).min(wait)) {
+            Ok(Some(value)) => return Ok(value),
+            Ok(None) if extensions < APPROVAL_EXTENSIONS => {
+                extensions += 1;
+                deadline = Instant::now() + wait;
+            }
+            Ok(None) | Err(Timeout) => continue,
+            Err(_) => break,
+        }
+    }
+    Err("승인 시간 초과 또는 중단 · 도구를 실행하지 않았습니다.".into())
+}
+
+#[test]
+fn an_unanswered_approval_expires_without_consent() {
+    use std::sync::mpsc::channel;
+    assert_eq!(APPROVAL_WAIT, Duration::from_secs(120));
+    let short = Duration::from_millis(40);
+    let (tx, rx) = channel();
+    let error = decision(&rx, short, &|| Ok(())).unwrap_err();
+    assert!(error.contains("실행하지 않았습니다"));
+    let stopped = decision(&rx, APPROVAL_WAIT, &|| Err("중단".into()));
+    assert_eq!(stopped.unwrap_err(), "중단");
+    tx.send(Some(false)).unwrap();
+    assert_eq!(decision(&rx, short, &|| Ok(())), Ok(false));
+    // More time is granted a limited number of times and is not consent.
+    let started = Instant::now();
+    (0..9).for_each(|_| tx.send(None).unwrap());
+    assert!(decision(&rx, short, &|| Ok(())).is_err());
+    assert!(started.elapsed() < Duration::from_secs(1));
+    let later = tx.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        later.send(None).unwrap();
+        thread::sleep(Duration::from_millis(150));
+        later.send(Some(true)).unwrap();
+    });
+    let extended = decision(&rx, Duration::from_millis(200), &|| Ok(()));
+    assert_eq!(extended, Ok(true));
+    drop(tx);
+    assert!(decision(&rx, APPROVAL_WAIT, &|| Ok(())).is_err());
+}
+
 fn valid_prompt(value: &str) -> bool {
     value.len() <= MAX_PROMPT_BYTES && !value.trim().is_empty()
 }
@@ -409,7 +492,7 @@ impl Server {
         provider: &Arc<Router>,
     ) -> crate::Result<()> {
         if !running.active() {
-            return Err("사용자가 요청을 중단했습니다.".into());
+            return Err(crate::failure::CANCELLED.into());
         }
         if !self.profile.provider_is_current(provider) {
             return Err(KEY_CHANGED.into());
@@ -422,8 +505,35 @@ impl Server {
             .ok_or_else(|| Error::message(503, "요청이 많습니다. 잠시 후 다시 시도하세요."))
     }
 
+    // Each launch address works once. A new one is shown in the terminal so the
+    // user can still move to another browser.
+    fn sign_in(&self, key: &str, signed_in: bool) -> Response {
+        if signed_in {
+            return Response::start_session(None);
+        }
+        let mut launch = self.launch.lock().unwrap();
+        if !http::matches_token(key.as_bytes(), launch.as_bytes()) {
+            return Response::locked();
+        }
+        let Ok(next) = secret() else {
+            return Response::locked();
+        };
+        *launch = next;
+        eprintln!(
+            "브라우저를 연결했습니다. 다른 브라우저에서 열 때 쓸 주소: {}/?key={launch}",
+            self.session.origin
+        );
+        Response::start_session(Some(&self.session))
+    }
+
     fn route(&self, request: Request) -> Result<Response> {
         let json = match (request.method, request.path.as_str()) {
+            (Method::Get, path) if path.starts_with("/?key=") => {
+                return Ok(self.sign_in(&path["/?key=".len()..], request.signed_in));
+            }
+            (Method::Get, "/" | "/index.html") if !request.signed_in => {
+                return Ok(Response::locked());
+            }
             (Method::Get, "/" | "/index.html") => {
                 return Ok(Response::content(
                     "text/html; charset=utf-8",
@@ -616,20 +726,25 @@ impl Server {
             }
             (Method::Post, "/api/extensions/approval") => {
                 let decision: Decision = decode(&request.body)?;
-                let sender = self
-                    .approvals
-                    .lock()
-                    .unwrap()
-                    .remove(&decision.id)
+                let mut waiting = self.approvals.lock().unwrap();
+                let sender = if decision.extend {
+                    waiting.get(&decision.id).cloned()
+                } else {
+                    waiting.remove(&decision.id)
+                };
+                drop(waiting);
+                let sender = sender
                     .ok_or_else(|| Error::message(409, "이미 처리했거나 만료된 요청입니다."))?;
                 sender
-                    .send(decision.allow)
+                    .send((!decision.extend).then_some(decision.allow))
                     .map_err(|_| Error::message(409, "승인 시간 초과"))?;
                 json!({"ok":true})
             }
             (Method::Get, "/api/extensions") => {
                 let _slot = self.upstream_slot()?;
-                Registry::load(&self.name).map_err(upstream_error)?.info()
+                Registry::load(&self.name, &|| Ok(()))
+                    .map_err(upstream_error)?
+                    .info()
             }
             (method, "/api/servers") => {
                 let _slot = self.upstream_slot()?;
@@ -735,11 +850,33 @@ impl Server {
                 #[serde(deny_unknown_fields)]
                 struct Progress {
                     id: String,
+                    #[serde(default)]
+                    known: Vec<usize>,
                 }
-                self.requests
-                    .progress(&decode::<Progress>(&request.body)?.id)
+                let Progress { id, known } = decode(&request.body)?;
+                self.requests.progress(&id, &known)
             }
             (Method::Post, "/api/key") => self.profile.update_key(&request.body)?,
+            // The browser asks for this only right after the user saves or picks a key.
+            #[cfg(feature = "cloud")]
+            (Method::Post, "/api/key/check") => {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields, rename_all = "camelCase")]
+                struct Check {
+                    key_revision: u64,
+                }
+                let Check { key_revision } = decode(&request.body)?;
+                if !matches!(self.profile, Profile::Cloud(_)) {
+                    return Err(Error::message(404, "Vibdle API 전용 설정입니다."));
+                }
+                let router = self.profile.request_provider(Some(key_revision))?;
+                let mut result = router.check_key().map_err(upstream_error)?;
+                if !self.profile.provider_is_current(&router) {
+                    return Err(Error::message(409, KEY_CHANGED));
+                }
+                result["keyRevision"] = json!(key_revision);
+                result
+            }
             #[cfg(feature = "cloud")]
             (Method::Post, "/api/selection") => match &self.profile {
                 Profile::Cloud(state) => state.lock().unwrap().select_model(&request.body)?,
@@ -912,7 +1049,7 @@ impl Server {
             || (live_settings
                 && mode != work::Mode::Basic
                 && assignment.settings.mode.main() == work::Mode::Basic
-                && (prompt.split_whitespace().any(|w| w.starts_with(['@', '$']))
+                && (crate::extensions::tagged(&prompt).next().is_some()
                     || crate::extensions::managed::has_auto(&self.name).map_err(upstream_error)?))
         {
             assignment.settings.mode = mode.into();
@@ -969,7 +1106,7 @@ impl Server {
             && choice_stage.is_none()
             && review_stage.is_none()
             && image.is_none()
-            && !prompt.contains(['@', '$']);
+            && crate::extensions::tagged(&prompt).next().is_none();
         let check_usage = if plan_checks {
             emit(json!({"stage":"AI가 요청에서 완료 조건을 정하고 있어요"}))
                 .map_err(upstream_error)?;
@@ -1024,23 +1161,17 @@ impl Server {
                         let (tx, rx) = std::sync::mpsc::channel();
                         frame["approvalId"] = json!(id);
                         self.approvals.lock().unwrap().insert(id.clone(), tx);
-                        let answer = emit(frame).and_then(|_| {
-                            for _ in 0..480 {
-                                current()?;
-                                match rx.recv_timeout(std::time::Duration::from_millis(250)) {
-                                    Ok(value) => return Ok(value),
-                                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
-                                    Err(_) => break,
-                                }
-                            }
-                            Err("승인 시간 초과 또는 중단 · 도구를 실행하지 않았습니다.".to_owned())
-                        });
+                        let answer =
+                            emit(frame).and_then(|_| decision(&rx, APPROVAL_WAIT, &current));
                         self.approvals.lock().unwrap().remove(&id);
                         return if answer? {
                             Ok(())
                         } else {
                             Err("승인하지 않아 도구를 실행하지 않았습니다.".into())
                         };
+                    }
+                    if frame["waitingMs"].is_u64() {
+                        return Ok(());
                     }
                     if let Some(plan) = frame["plan"].as_array() {
                         let mut state = batch.0.lock().unwrap();
@@ -1069,7 +1200,12 @@ impl Server {
                 .map_err(upstream_error)?
         } else {
             engine
-                .answer(&history, prompt, stream, &mut emit)
+                .answer(&history, prompt, stream, &mut |mut frame| {
+                    if frame["waitingMs"].is_u64() {
+                        frame["stage"] = json!("모델의 첫 응답을 기다리고 있어요");
+                    }
+                    emit(frame)
+                })
                 .map_err(upstream_error)?
         };
         if guidance {
@@ -1273,13 +1409,14 @@ impl Server {
             match engine.answer(&[], task, false, &mut |_| Ok(())) {
                 Ok(mut reply) => {
                     assignment.route.annotate(&mut reply);
-                    batch.set(
+                    batch.finished(
                         index,
                         if reply["truncated"] == true {
                             "truncated"
                         } else {
                             "done"
                         },
+                        &reply,
                     );
                     reply
                 }
@@ -1344,6 +1481,16 @@ fn open_browser(_url: &str) -> bool {
     false
 }
 
+fn secret() -> crate::Result<String> {
+    let mut random = [0u8; 32];
+    getrandom::fill(&mut random).map_err(|_| "UI 세션 초기화 실패")?;
+    let mut text = String::with_capacity(random.len() * 2);
+    for byte in random {
+        write!(text, "{byte:02x}").unwrap();
+    }
+    Ok(text)
+}
+
 pub fn serve(profile: &str, open: bool) -> crate::Result<()> {
     let profile = Profile::open(profile)?;
     let name = match &profile {
@@ -1353,31 +1500,33 @@ pub fn serve(profile: &str, open: bool) -> crate::Result<()> {
     }
     .to_owned();
     let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(|_| "UI 포트 열기 실패")?;
-    let host = socket
-        .local_addr()
-        .map_err(|_| "UI 주소 확인 실패")?
-        .to_string();
+    let address = socket.local_addr().map_err(|_| "UI 주소 확인 실패")?;
+    let (host, port) = (address.to_string(), address.port());
     let origin = format!("http://{host}");
-    let mut random = [0u8; 32];
-    getrandom::fill(&mut random).map_err(|_| "UI 세션 초기화 실패")?;
-    let mut token = String::with_capacity(random.len() * 2);
-    for byte in random {
-        write!(token, "{byte:02x}").unwrap();
-    }
+    let token = secret()?;
     let html = HTML.replace("__VIBDLE_TOKEN__", &token).into_bytes();
     let server = Arc::new(Server {
         requests: requests::Requests::default(),
         approvals: Mutex::default(),
         name,
         profile,
-        host,
-        origin,
-        token,
+        session: http::Session {
+            cookie_name: format!("vibdle-{port}"),
+            host,
+            origin,
+            token,
+            cookie: secret()?,
+        },
+        launch: Mutex::new(secret()?),
         html,
         batch: Mutex::new(AgentBatch::default()),
         upstream: Slots::new(8),
     });
-    let url = format!("{}/", server.origin);
+    let url = format!(
+        "{}/?key={}",
+        server.session.origin,
+        server.launch.lock().unwrap()
+    );
     println!("{url}");
     io::stdout().flush().map_err(|_| "UI 주소 출력 실패")?;
     if open && !open_browser(&url) {
@@ -1393,7 +1542,7 @@ pub fn serve(profile: &str, open: bool) -> crate::Result<()> {
         let server = Arc::clone(&server);
         let _ = thread::Builder::new().spawn(move || {
             let _slot = slot;
-            let response = Request::read(&mut stream, &server.host, &server.origin, &server.token);
+            let response = Request::read(&mut stream, &server.session);
             match response {
                 Ok(request)
                     if request.method == Method::Post

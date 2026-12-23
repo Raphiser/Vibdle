@@ -72,6 +72,36 @@ class ResumeTests(unittest.TestCase):
                         self.assertEqual(archive.read_text(), original)
             server.shutdown()
 
+    def test_chat_survives_errors(self):
+        class Failing(Mock):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                self.server.calls.append(body['messages'][-1]['content'])
+                if len(self.server.calls) == 1:
+                    self.send_error(401)
+                else:
+                    self.reply({'choices': [{'message': {'content': 'M2'}, 'finish_reason': 'stop'}]})
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Failing) as server, tempfile.TemporaryDirectory() as home:
+            server.calls, server.models = [], ['demo']
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            env = dict(HOME=home, PATH=os.environ['PATH'], VIBDLE_CONFIG_DIR=home, TMPDIR=home,
+                       VIBDLE_LOCAL_BASE_URL=f'http://127.0.0.1:{server.server_port}/v1',
+                       VIBDLE_AUTO_DIAGNOSE='0', VIBDLE_KEY_STORAGE='memory')
+            master, slave = pty.openpty()
+            try:
+                os.write(master, b'first\n\n/unknown\nsecond\n/quit\n')
+                result = subprocess.run([ENGINE, 'local', 'chat', 'demo'], stdin=slave, env=env,
+                                        capture_output=True, text=True, timeout=15, check=True)
+            finally:
+                os.close(slave)
+                os.close(master)
+            self.assertEqual(server.calls, ['first', 'second'])
+            self.assertIn('HTTP 401', result.stderr)
+            self.assertIn('/unknown', result.stderr)
+            self.assertIn('AI 생성 > M2', result.stdout)
+            server.shutdown()
+
 
 if __name__ == '__main__':
     unittest.main()

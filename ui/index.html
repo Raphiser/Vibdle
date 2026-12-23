@@ -80,7 +80,7 @@
           <section id="welcome" class="welcome" hidden>
             <img class="welcome-mark" src="fold.png" alt="Vibdle의 캐릭터 Fold" width="112" height="112">
             <h1>어떤 일을 도와드릴까요?</h1>
-            <p id="modeHelp">업무를 입력하면 Vibdle가 작업을 나누고 결과를 정리합니다.</p>
+            <p id="modeHelp">업무를 입력하면 Vibdle이 작업을 나누고 결과를 정리합니다.</p>
             <button class="soft-button" data-do="key" id="setupKey" hidden><i data-i="Settings"></i>API 선택 및 키 등록</button>
             <div id="connectHelp" hidden>
               <button class="soft-button" id="reconnect" data-do="reconnect"><i data-i="RefreshCw"></i>다시 확인</button>
@@ -88,7 +88,8 @@
             </div>
             <div id="examples"></div>
           </section>
-          <div id="messages" aria-label="대화" aria-live="polite" hidden></div>
+          <div id="messages" aria-label="대화" hidden></div>
+          <div id="announce" class="sr-only" role="status"></div>
         </div>
       </div>
       <div class="composerWrap">
@@ -108,7 +109,7 @@
               <button type="button" data-do="mode" title="모드 안내와 수동 분할" aria-label="모드 안내와 수동 분할"><i data-i="ChevronDown"></i></button>
             </div>
             <button type="button" class="mode" data-do="mode" title="답변 방식 선택"><i data-i="MessageSquare" id="modeIcon"></i><span id="mode">자동</span><i data-i="ChevronDown"></i></button>
-            <button type="button" class="tokens push" data-do="tokens" id="budgetButton" aria-label="토큰 설정"><i data-i="Gauge"></i><span id="budgetValue"></span></button>
+            <button type="button" class="tokens push" data-do="tokens" id="budgetButton" aria-label="답변 길이"><i data-i="Gauge"></i><span id="budgetValue"></span></button>
             <button type="button" class="model" data-do="models"><span id="model">모델 선택</span><i data-i="ChevronDown"></i></button>
             <button type="button" data-do="templates" class="quick-template" title="업무 양식 선택" aria-label="업무 양식 선택"><i data-i="Library"></i><span>양식</span></button>
             <button type="submit" id="send" title="보내기" aria-label="보내기" data-i="ArrowUp" disabled></button>
@@ -173,9 +174,8 @@
   </section>
   <dialog id="modal" aria-labelledby="modalTitle">
     <header>
-      <strong id="modalTitle"></strong>
+      <strong id="modalTitle" tabindex="-1"></strong>
       <div class="push"></div>
-      <button class="icon theme" data-do="theme"></button>
       <button class="icon" title="닫기" aria-label="닫기" data-do="close" data-i="X"></button>
     </header>
     <div id="content"></div>

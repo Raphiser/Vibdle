@@ -144,7 +144,7 @@ const Office = (() => {
   // Keep calendar dates attached to their named actions. A correction is
   // usable only when it names one action and supplies one replacement date.
   const compact = (s) => s.replace(/[\s*_]/g, '');
-  const dayOfMonth = /(?<!\d)(0?[1-9]|[12]\d|3[01])\s*일(?!간|째|본|반|정|수|부)/g;
+  const dayOfMonth = /(?<!\d)(0?[1-9]|[12]\d|3[01])\s*일(?!간|째|본|반|정|수|부(?!터))/g;
   function datedWork(goal, edits) {
     const records = [];
     for (const clause of goal.split(/[,，.。\n]/)) {
