@@ -466,3 +466,26 @@ test('손동작 문장 보완을 재시도해도 기존 수업 본문을 유지�
   assert.ok(!seen[2][0].includes(echo));
   assert.ok(!result.ok);
 });
+
+test('마지막 검토 답변이 내놓은 새 수정안은 다시 확인하지 못했으므로 저장하지 않는다', async () => {
+  const goal = '신제품 발표회 안내문을 써 줘. 장소는 3층 회의실, 시간은 오후 2시야.';
+  const draft = '신제품 발표회 안내\n\n장소: 3층 회의실\n시간: 오후 2시\n많은 참석 바랍니다.';
+  const added = draft.replace('많은 참석 바랍니다.', '전 직원은 노트북을 지참해 주세요.');
+  for (const local of [false, true]) {
+    const replies = ['보완\n' + draft + '\n문의: 총무팀', '판정하기 어렵네요', '보완\n' + added];
+    let calls = 0;
+    const result = await ui.evaluateReview({ ...context(goal), criteria: ['장소와 시간을 정확히 적는다'] }, draft,
+      { local, request: async () => replies[calls++] });
+    assert.equal(calls, 3);
+    assert.equal(result.ok, false);
+    assert.doesNotMatch(result.draft || '', /노트북/);
+  }
+});
+
+test('여러 줄 정규식은 빈 줄이 많은 문서에서도 빠르다', () => {
+  const goal = '회의 결과를 정리해 줘. 장소는 3층 회의실이야.';
+  const draft = '회의 결과\n' + '\n'.repeat(5000) + '장소: 3층 회의실';
+  const started = performance.now();
+  ui.reviewIssue(context(goal), draft);
+  assert.ok(performance.now() - started < 1500, Math.round(performance.now() - started) + 'ms');
+});

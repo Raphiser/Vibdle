@@ -113,6 +113,23 @@ const server = http.createServer(async (req, res) => {
       assert.equal(await page.evaluate(() => attachedFiles().length), 6);
       await page.evaluate(() => { closeDialog(); attachmentsByChat.clear(); renderFiles(); });
     });
+    await group('PDF는 150쪽까지만 읽는다', async () => {
+      const pdf = pages => {
+        const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count ' + pages + '/Kids[' + Array(pages).fill('3 0 R').join(' ') + ']>>',
+          '<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Resources<</Font<</F 4 0 R>>>>/Contents 5 0 R>>',
+          '<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>', '<</Length 32>>stream\nBT /F 12 Tf 9 9 Td (Page) Tj ET  \nendstream'];
+        let body = '%PDF-1.4\n';
+        const at = objects.map((o, i) => { const start = body.length; body += (i + 1) + ' 0 obj' + o + 'endobj\n'; return start; });
+        const xref = body.length;
+        return body + 'xref\n0 6\n0000000000 65535 f \n' + at.map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') +
+          'trailer<</Size 6/Root 1 0 R>>\nstartxref\n' + xref + '\n%%EOF';
+      };
+      const read = pages => page.evaluate(async source => {
+        try { return await pdfText(new TextEncoder().encode(source).buffer); } catch (e) { return e.message; }
+      }, pdf(pages));
+      assert.match(await read(150), /\[150쪽\]\nPage$/);
+      assert.match(await read(151), /150쪽 이내로/);
+    });
     await group('자료 없이 보낸 시작 업무는 한 번 멈추고, 대화에는 자료의 첫 줄로 이름을 붙인다', async () => {
       await fresh();
       const before = calls.length;

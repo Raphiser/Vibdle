@@ -26,15 +26,23 @@ export VIBDLE_KEY_STORAGE=memory VIBDLE_AUTO_DIAGNOSE=0 VIBDLE_TEST_VAULT=0
 export VIBDLE_CONFIG_DIR="$(mktemp -d)"
 
 npm test
+python3 -B packaging/macos/test_package.py
+cargo fmt --check
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo clippy --locked --features=cloud --all-targets -- -D warnings
 cargo test --locked --no-default-features -- --test-threads=1
 cargo test --locked --features=cloud -- --test-threads=1
 
 sh build.sh local
 sh build.sh api
+python3 tests/cli-terminal.py dist/vibdle-local
+node tests/installed-browser.cjs dist/vibdle-local local
+node tests/installed-browser.cjs dist/vibdle-api api
 npm run test:browser
 ```
 
 - Node.js 22와 Python 3을 사용한다. 브라우저 검사에는 `npm ci --ignore-scripts`로 설치한 Playwright와 Chrome이 필요하다. Chromium을 쓸 때는 [CI 절차](.github/workflows/browser.yml)를 따른다.
+- CI는 Rust 1.100.1을 쓴다. 버전을 올릴 때는 `.github/workflows/`의 두 파일을 함께 바꾼다. 새 Node 테스트 파일은 `package.json`에, 새 브라우저 검사는 `tests/run-browser.cjs`에 추가한다. 빠지면 검사가 실패한다.
 - 코드 변경 후 Node와 두 Rust 프로필을 검사한다. 웹 화면·연결 흐름을 바꿨다면 두 빌드를 갱신한 뒤 브라우저 검사도 한다. 화면 파일이 실행 파일에 내장되어 있어 기존 빌드에는 수정이 반영되지 않는다. 문서·설정만 바꿨다면 해당 경로와 동작을 검증한다.
 - Claude Code의 [미리보기 설정](.claude/launch.json)은 `vibdle-local`과 `vibdle-api`다. 터미널에서도 `node .claude/preview.cjs local` 또는 `node .claude/preview.cjs api`로 실행한다. Local은 고정된 모의 응답을 제공한다. API는 키 없이 초기 화면을 확인한다. 종료하면 임시 프로필이 사라진다.
 

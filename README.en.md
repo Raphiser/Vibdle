@@ -12,7 +12,7 @@ Vibdle is a Rust-based generative AI tool. **Vibdle Local** connects to a vLLM o
 
 [Windows x64 installer](#installation-on-windows-x64) · [Air-gapped server setup](#using-vibdle-on-an-air-gapped-network) · [Vibdle API on Mac](#using-vibdle-api-on-mac)
 
-The web UI binds to an ephemeral port on `127.0.0.1` and prints the address in the terminal.
+The web UI binds to an ephemeral port on `127.0.0.1` and prints the address in the terminal. The `?key=` value at the end works once. After a browser connects, the terminal prints a new address for opening Vibdle in another browser. A browser that has not connected sees only instructions when it opens the address without `?key=`.
 
 On first launch after an upgrade, Vibdle moves the old default settings directory to `~/.vibdle`, or to `%LOCALAPPDATA%\Vibdle` on Windows. An existing destination or an explicitly configured settings directory stays in use. The new `VIBDLE_*` environment variables take precedence over their legacy names.
 
@@ -26,7 +26,7 @@ Copy text or tab-separated tables, save a reply, export a conversation from the 
 
 ### Resume a conversation
 
-- Vibdle saves submitted questions, answers and document versions on this device and reopens the last work conversation at startup. Use **최근 작업** or **대화 옵션 → 대화 검색** to search titles and messages. **새 대화** starts fresh and keeps previous threads. **대화 옵션 → 이 대화 삭제** asks for confirmation before deletion.
+- Vibdle saves submitted questions, answers and document versions on this device and reopens the last work conversation at startup. Use **최근 작업** or **대화 옵션 → 대화 검색** to search titles and messages. **새 대화** starts fresh and keeps previous threads. **대화 옵션 → 대화 이름 바꾸기** renames a thread, and the list shows when each was last saved. **대화 옵션 → 이 대화 삭제** asks for confirmation before deletion.
 - Opening a conversation never replays a request or runs a tool. A follow-up may include up to eight message pairs from that thread. Check for side effects before repeating an interrupted request. Drafts stay in the browser tab. Reattach original files as needed. File names and excerpts quoted in replies may remain.
 - Archives are plain text in `~/.vibdle/` or `%LOCALAPPDATA%\Vibdle` on Windows. Set `VIBDLE_CONFIG_DIR` to override this root. Local uses the `local` subdirectory. All API providers share `openrouter`. Work chats use `conversations-v1.json` and personal assistant chats use `personal-conversations-v1.json`. Anyone using the same OS account can read them. Keep secrets out of messages.
 - Each save request can hold up to 8 MiB and each archive up to 32 MiB. Conflicting updates or oversized writes leave existing data intact. Save any needed text separately before deleting old conversations. Export work conversations with **대화 옵션 → 대화 파일로 저장**. User templates persist in `templates-v1.json`.
@@ -128,7 +128,7 @@ The confirmation lists the provider, model, actual number of previous exchanges 
 On an Apple Silicon Mac, extract `Vibdle-API-macOS-arm64.zip` and run **Vibdle API.command**. You can also run the launcher from the project checkout. Keep it alongside the `dist` directory.
 
 1. Open **API 선택 및 키 등록** and choose OpenRouter, OpenAI or Anthropic. The first launch defaults to **OpenRouter**. Review the host, terms, privacy policy and costs. Opening the UI, reloading it or selecting a provider does not request its model list. Stored preferences alone do not authorize a connection.
-2. Enter the provider's key, leave **macOS 키체인에 저장** checked and click **API 키 적용 및 연결**. For a configured key, click **연결하고 모델 조회**. OpenAI and Anthropic receive the key when listing models. OpenRouter receives no key for the public list. Vibdle loads it automatically on subsequent launches under the same Mac account. Uncheck the box for a one-time key. Keys held only in memory by an earlier version need to be entered once in the new version.
+2. Enter the provider's key, leave **macOS 키체인에 저장** checked and click **API 키 적용 및 연결**. For a configured key, click **연결하고 모델 조회**. OpenAI and Anthropic receive the key when listing models. OpenRouter receives no key for the public list. Applying a key checks it once with the provider, without calling a model or adding a charge, and reports a rejected key or a used-up limit right away. Vibdle loads it automatically on subsequent launches under the same Mac account. Uncheck the box for a one-time key. Keys held only in memory by an earlier version need to be entered once in the new version.
 3. Keep the suggested model or choose a chat model from the provider's list. The public OpenRouter list is available without a key. Tool support, image support and output limits vary by model.
 4. Use **메뉴 열기 → API 연결 관리** to register another key or switch back to a saved provider. Enter a new key to replace the saved one for that provider. Click **등록한 키 지우기** and confirm to remove its entry from this device. To revoke the key itself, use the provider's account controls.
 
@@ -165,7 +165,7 @@ Press `Ctrl+C` in the server terminal to stop Vibdle. The `api ui` launcher and 
 ./dist/vibdle-api api openrouter ask MODEL 'Hello'
 ~~~
 
-Interactive CLI chat saves completed turns to the same work archive as the web UI. Use `/history` to list threads and `/resume 1` to select a thread for the next prompt. Use `/clear` to start fresh while keeping previous threads. One-shot commands and piped input do not save conversations. Use `/probe` to test tool calling. Use `/quit` or submit an empty line to exit.
+Interactive CLI chat saves completed turns to the same work archive as the web UI. Use `/history` to list threads and `/resume 1` to select a thread for the next prompt. Use `/clear` to start fresh while keeping previous threads. One-shot commands and piped input do not save conversations. Use `/probe` to test tool calling. Use `/help` to list the commands. Exit with `/quit`, `/exit` or `Ctrl+D`; an empty line is ignored. A server error does not end the chat. `--version` prints the version.
 
 ## Agent diagnostics
 
@@ -253,7 +253,7 @@ A server that fails to return a model list is excluded from selection. A connect
 - Automatic and manual task splitting both use each worker model's own output, language, and correction settings. Each worker handles its assigned task without further delegation. Manual splitting runs only when you select it.
 - The reply and subagent details show the actual server, model, source of settings, and token settings. The composer keeps the shared default for the next request. If you chose an explicit model ID, subagents also run on servers that offer that same ID.
 
-Vibdle saves the server list in `~/.vibdle/local/servers-v1.json`, or below `local` in `VIBDLE_CONFIG_DIR`. Keys entered in the UI stay in memory, so re-enter them after restart. Saving an empty server list returns to the single-server environment configuration. `VIBDLE_LOCAL_API_KEY` applies only to a server matching the default address. Diagnostics for an explicit model ID stay on one server. Multi-server diagnostics and applied settings are grouped by the server address list and model ID. Reordering servers retains the same records.
+Vibdle saves the server list in `~/.vibdle/local/servers-v1.json`, or below `local` in `VIBDLE_CONFIG_DIR`. Keys entered in the UI stay in memory, so re-enter them after restart. If the file is damaged, Vibdle still opens and shows where the file is. Saving servers again keeps the original as `servers-v1.damaged-<time>.json`. Saving an empty server list returns to the single-server environment configuration. `VIBDLE_LOCAL_API_KEY` applies only to a server matching the default address. Diagnostics for an explicit model ID stay on one server. Multi-server diagnostics and applied settings are grouped by the server address list and model ID. Reordering servers retains the same records.
 
 Deploy the target platform's **vibdle-local** build on an air-gapped network. Its connections are limited to the local profile. Both builds start with the local profile by default and keep the selected connection profile for the running session.
 
@@ -320,7 +320,7 @@ Manual builds use stable Rust with `rust-docs`, the x64 MSVC tools, Python 3.9+,
 
 ## Build and verify
 
-On Apple Silicon, run `sh build.sh release` to package both engines and create SHA-256 manifests beside the ZIP files. Run `sh build.sh verify` to recheck both packages against the sources, embedded UI, review rules and engine binaries. The verifier starts both extracted engines in temporary profiles.
+On Apple Silicon, run `sh build.sh release` to package both engines and create SHA-256 manifests beside the ZIP files. Run `sh build.sh verify` to recheck both packages against the sources, embedded UI, review rules and engine binaries. The verifier starts both extracted engines in temporary profiles. To share a ZIP with others, build it with `sh packaging/macos/release-public.sh`. It removes the build computer's folder paths from the binaries, and `verify` fails if any remain.
 
 To build from source, install stable Rust and Cargo and the platform TLS development libraries. When the checkout contains a project-local Rust toolchain under `.build`, `build.sh` finds it automatically. Otherwise it uses the system Cargo.
 

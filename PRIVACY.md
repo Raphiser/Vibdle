@@ -4,7 +4,7 @@ Vibdle v0.1.1 Beta · [English summary](#english-summary)
 
 **업무 대화와 개인 기록은 이 기기에 암호화되지 않은 파일로 저장됩니다.** 같은 운영체제 계정이나 해당 폴더에 접근할 수 있는 사람은 내용을 읽을 수 있습니다. 공용 기기에서는 민감한 자료를 다루지 마세요.
 
-브라우저 화면과 CLI는 이 기기에서 실행됩니다. 브라우저는 실행할 때마다 정해지는 `http://127.0.0.1`의 임시 포트로 엔진과 통신합니다. Vibdle은 개발자 서버를 거쳐 모델에 연결하지 않으며, 개발자에게 사용 통계나 대화 로그를 자동 전송하는 기능이 없습니다.
+브라우저 화면과 CLI는 이 기기에서 실행됩니다. 브라우저는 실행할 때마다 정해지는 `http://127.0.0.1`의 임시 포트로 엔진과 통신합니다. 실행 주소의 `?key=` 값은 한 번만 쓸 수 있고, 연결된 브라우저만 화면을 열 수 있습니다. 연결 정보는 앱을 종료하면 쓸 수 없게 됩니다. 터미널에 표시된 새 주소를 다른 사람에게 보내지 마세요. Vibdle은 개발자 서버를 거쳐 모델에 연결하지 않으며, 개발자에게 사용 통계나 대화 로그를 자동 전송하는 기능이 없습니다.
 
 ## 어디로 전송되나요?
 
@@ -14,7 +14,7 @@ Vibdle v0.1.1 Beta · [English summary](#english-summary)
 | **API** | 선택한 OpenRouter, OpenAI 또는 Anthropic에 직접 연결합니다. OpenRouter를 쓰면 선택한 모델의 제공사도 요청을 처리할 수 있습니다. 서비스에 접속하면 접속 IP 등 통신 정보가 전달됩니다. |
 | **개인 비서** | 일정·일기·메모의 저장과 검색, 개인 대화는 기기에서 처리합니다. 이 기능은 입력한 내용과 검색 결과를 모델이나 외부 도구로 보내지 않습니다. 업무 대화에 직접 복사하면 업무 전송 범위에 포함됩니다. |
 
-**API 연결과 질문 전송은 별도 단계입니다.** 웹 화면을 열면 이전 설정을 읽습니다. 저장된 키가 있어도 이 페이지에서 연결을 선택해야 외부 모델 목록을 조회합니다. OpenRouter 공개 목록 조회에는 키를 보내지 않습니다. OpenAI와 Anthropic 목록 조회에는 해당 키를 보냅니다. CLI에서 제공사를 지정해 모델 목록·질문·진단 명령을 실행하면 웹 확인창 없이 연결될 수 있습니다.
+**API 연결과 질문 전송은 별도 단계입니다.** 웹 화면을 열면 이전 설정을 읽습니다. 저장된 키가 있어도 이 페이지에서 연결을 선택해야 외부 모델 목록을 조회합니다. OpenRouter 공개 목록 조회에는 키를 보내지 않습니다. OpenAI와 Anthropic 목록 조회에는 해당 키를 보냅니다. 새 키를 적용하면 키가 맞는지 그 제공사에 한 번 확인합니다. 이때 키만 보내고 대화나 질문은 보내지 않습니다. CLI에서 제공사를 지정해 모델 목록·질문·진단 명령을 실행하면 웹 확인창 없이 연결될 수 있습니다.
 
 ### 업무 대화와 첨부
 
@@ -87,8 +87,9 @@ Local도 다른 기기의 서버에 연결할 수 있습니다. 이 기기의 �
 
 ## English summary
 
+- **Browser access** uses a one-time `?key=` in the printed address. Only a connected browser can open the UI, and access ends when the app stops. Do not share the new address shown in the terminal.
 - **Local** connects to your computer or configured private network servers. Model listings and load checks may run automatically. HTTP traffic is unencrypted. Authentication keys require HTTPS outside loopback. Personal assistant records and searches stay on your device unless you copy them into a work request.
-- **API** connects directly to OpenRouter, OpenAI or Anthropic. In the web UI, connecting or requesting a public list shares your IP. OpenRouter's public list uses no key. OpenAI and Anthropic require a key for model listings. CLI commands may connect without a web prompt. OpenRouter may route requests to the selected model's provider. Check the policy links above.
+- **API** connects directly to OpenRouter, OpenAI or Anthropic. In the web UI, connecting or requesting a public list shares your IP. OpenRouter's public list uses no key. OpenAI and Anthropic require a key for model listings. Applying a new key sends it once to that provider to check that it works, without any conversation content. CLI commands may connect without a web prompt. OpenRouter may route requests to the selected model's provider. Check the policy links above.
 - **Work requests** may include up to eight prior exchanges, document names and extracted text, re-encoded images, instructions, tool results and document versions. Switching API providers keeps your conversation. Start a new chat to avoid sharing earlier context. Follow-ups, extra model calls, reviews, diagnostics and tools may run without another prompt and may incur charges. Local MCP programs run with your OS account's permissions.
 - **Storage** uses unencrypted files under `%LOCALAPPDATA%\Vibdle` on Windows or `~/.vibdle` on macOS and Linux, unless overridden by `VIBDLE_CONFIG_DIR`. Local uses `local` and all API providers share `openrouter`. Interactive CLI chats share web work history. File names and quoted content can remain in history. Work drafts use browser session storage. Unsent personal drafts stay in tab memory. Preferences may use local storage and cookies.
 - **Removal** leaves history, settings and saved credentials behind. Before uninstalling, clear each provider's saved key in API connection settings. OS credential storage is on by default when available. `VIBDLE_KEY_STORAGE=memory` skips vault access without deleting old entries. Clear environment variables separately and revoke keys with the issuer. Delete personal chats and records separately. Stop the engine before deleting a profile folder. Check browser data, shell history, logs, exports and backups. Local deletion does not remove data already sent to other services.
