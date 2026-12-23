@@ -16,6 +16,75 @@ function context(goal, edits = []) {
 const fix = (goal, text, edits) => ui.recoverDocument(context(goal, edits), text);
 const issue = (goal, text) => ui.reviewIssue(context(goal), text);
 
+test('only repair clock arithmetic for an exact activity and duration table', () => {
+  const goal = '9시부터 10시까지 진행표를 만들어 줘. 연주 2개는 각각 15분, 합창 20분, 나머지는 인사야.';
+  const draft = '**축하 행사**\n\n| 시간 | 활동 | 소요 시간 |\n|---|---|---|\n' +
+    '| 09:00 - 09:15 | 연주 1 | 15분 |\n| 09:15 - 09:30 | 연주 2 | 15분 |\n' +
+    '| 09:30 - 09:55 | 합창 | 20분 |\n| 09:55 - 10:05 | 인사 | 10분 |';
+  assert.equal(fix(goal, draft), draft.replaceAll('09:55','09:50').replace('10:05','10:00'));
+  for (const other of [draft.replace('연주 1','축사'), draft.replace('인사 |','인사 | 담당자 |'), draft+'\n예외 없음'])
+    assert.equal(fix(goal, other), other);
+  assert.equal(fix(goal,draft,['합창을 먼저 해 줘.']),draft);
+  for (const constraint of ['합창은 두 연주 사이에 배치해.', '합창부터 먼저 진행해.', '합창이 마지막이야.']) {
+    const revised = constraint + ' ' + goal;
+    assert.equal(fix(revised,draft),draft);
+    assert.equal(fix(revised,'시간 미정'),'시간 미정');
+  }
+  const picked = label => ui.recoverDocument({
+    ...context(goal.replace('진행표', '지역 행사 진행표')),
+    choices:[label], decisions:[{label, op:'edit'}]
+  }, draft);
+  assert.equal(picked('표 형식으로 지역 행사 기록 만들기'), fix(goal, draft));
+  assert.equal(picked('표 형식으로 인사 시간 늘리기'), draft);
+  assert.equal(picked('표로 다른 행사 기록 만들기'), draft);
+});
+
+test('only strip headings before review for ordered and aligned translations', () => {
+  const goal='‘문을 열어 주세요’를 영어와 스페인어로 번역해서 그 순서대로 두 줄만 써 줘. 언어 이름은 붙이지 마.';
+  const draft='**English:**\nPlease open the door.\n\n**Spanish:**\nAbra la puerta, por favor.';
+  assert.equal(fix(goal,draft),'Please open the door.\nAbra la puerta, por favor.');
+  for (const mismatch of [draft.replace('door','window'), draft.replace('open','shut'), draft.split('\n\n').reverse().join('\n\n')])
+    assert.equal(fix(goal,mismatch),mismatch);
+});
+
+test('language headings survive a request to keep them or a negation about a different field', () => {
+  const start = '‘문을 열어 주세요’를 영어와 스페인어로 번역해. ';
+  const draft = 'English: Please open the door.\nSpanish: Abra la puerta, por favor.';
+  for (const suffix of ['언어명은 쓰고 번호는 쓰지 마.', '언어 이름은 빼먹지 마.',
+    '언어 이름을 빼지 말고 표기해.', '언어명은 적고 제목 붙이지 마.']) {
+    const goal = start + suffix;
+    assert.equal(fix(goal,draft),draft);
+    assert.equal(ui.recoverDocument(context(goal),draft,true),draft);
+    assert.ok(!issue(goal,draft));
+    assert.ok(engine.compatible(context(goal),'언어명 추가'));
+  }
+  for (const suffix of ['언어 이름은 붙이지 마.', '언어명 없이 써 줘.', '언어 이름을 쓰지 말고 번역문만 줘.']) {
+    const goal = start + suffix;
+    assert.equal(fix(goal,draft),'Please open the door.\nAbra la puerta, por favor.');
+    assert.match(issue(goal,draft),/언어 이름/);
+    assert.ok(!engine.compatible(context(goal),'언어명 추가'));
+    const edited = context(goal,['언어명은 다시 붙여 줘.']);
+    assert.ok(engine.compatible(edited,'언어명 추가'));
+    assert.ok(!ui.reviewIssue(edited,draft));
+  }
+  assert.ok(!engine.omitLanguageLabels('‘언어명을 쓰지 마’를 영어로 번역해 줘.'));
+});
+
+test('a declaration or conflicting plural in a translation is not evidence of an aligned request', () => {
+  const goal = '‘문을 열어 주세요’를 영어와 스페인어로 번역해. 언어명 없이 써 줘.';
+  const draft = 'English: Please open the door.\nSpanish: Abra la puerta, por favor.';
+  for (const translation of [draft.replace('Please open the door','The door is open'),
+    draft.replace('the door','the doors'), draft.replace('la puerta','las puertas')]) {
+    assert.equal(fix(goal,translation),translation);
+    assert.match(issue(goal,translation.replace(/^(English|Spanish): /gm,'')),/번역/);
+  }
+  for (const text of ['Could you please open the door?', 'Would you mind opening the door?', 'Open the door, please.']) {
+    assert.equal(fix(goal,draft.replace('Please open the door.',text)),text+'\nAbra la puerta, por favor.');
+  }
+  const plural = draft.replace('the door','the doors').replace('la puerta','las puertas');
+  assert.equal(fix(goal,plural),'Please open the doors.\nAbra las puertas, por favor.');
+});
+
 test('review retries, blind solving and verification share one three-request limit', async () => {
   const ctx = context('정답이 자전거인 수수께끼를 만들어 줘. 정답을 직접 쓰지 말고 서로 다른 단서 세 줄만 써 줘.');
   ctx.criteria = ['서로 다른 단서 세 줄만 써 줘.'];
@@ -390,6 +459,43 @@ test('a named tie must agree with the source even after an accurate list', () =>
   assert(issue(goal, text));
   assert(!issue(goal, text.replace('참외와 포도', '수박과 포도')));
   assert.match(fix(goal, text), /공동 2위 수박/);
+});
+test('a complete quantity list cannot justify a false three-member tie or a wrong rank', () => {
+  const goal = '과일 판매량을 많은 순으로 정리하고 공동 순위를 표시해 줘. 배 7개, 사과 9개, 감 7개, 귤 3개.';
+  const intro = '과일 판매량 순으로 정리하고 공동 순위를 표시해 줘. 사과 9개, 배 7개, 감 7개, 귤 3개.  \n';
+  const quantities = '- 사과: 9개  \n- 배: 7개  \n- 감: 7개  \n- 귤: 3개  \n\n';
+  const answer = '1위 사과 9개\n공동 2위 배 7개\n공동 2위 감 7개\n4위 귤 3개';
+  const ctx = { ...context(goal), choices:['순위','사과 9개 목록 재확인'] };
+  for (const summary of ['사과와 배, 감은 공동 3위, 귤은 최하위.', '배와 감은 공동 3위.', '사과는 2위, 배와 감은 공동 2위.']) {
+    assert.match(ui.rankConflict(ctx,quantities+summary), /순위/);
+    assert.ok(ui.reviewIssue(ctx,quantities+summary));
+    for (const draft of [quantities+summary, intro+quantities+summary]) {
+      assert.equal(ui.recoverDocument(ctx,draft),answer);
+      assert.ok(!ui.reviewIssue(ctx,answer));
+    }
+  }
+  for (const summary of ['사과는 1위, 배와 감은 공동 2위, 귤은 4위.', '배와 감은 공동 2위입니다.', '배와 감은 공동 2위이고 사과는 공동 3위가 아닙니다.']) {
+    assert.ok(!ui.reviewIssue(ctx,quantities+summary));
+    assert.equal(ui.recoverDocument(ctx,quantities+summary),quantities+summary);
+  }
+});
+test('rank repair preserves notes and tables and respects the requested direction', () => {
+  const goal = '신청 건수를 적은 순으로 정리하고 공동 순위를 표시해 줘. 북 5건, 동 3건, 서 3건, 남 8건.';
+  const list = '동 3건\n서 3건\n북 5건\n남 8건\n';
+  const wrong = '동과 서는 공동 2위.';
+  const table = '| 순위 | 지점 | 수량 | 비고 |\n|---|---|---|---|\n| 공동 1위 | 동 | 3건 | 이전 |\n| 공동 1위 | 서 | 3건 | 유지 |\n| 3위 | 북 | 5건 | 신규 |\n| 4위 | 남 | 8건 | 유지 |';
+  assert.equal(fix(goal,list+wrong),'공동 1위 동 3건\n공동 1위 서 3건\n3위 북 5건\n4위 남 8건');
+  assert.ok(!issue(goal,table));
+  assert.ok(!ui.rankConflict(context(goal),table.replace('순위','지난달 순위').replace('3위','4위')));
+  for (const text of [table+'\n'+wrong, list+wrong+'\n각 지점의 신청 건수를 기준으로 정리했습니다.',table.replace('3위','4위'), table.replace('3위','4')]) {
+    assert.equal(fix(goal,text),text);
+    assert.match(issue(goal,text),/순위/);
+  }
+  for (const other of [goal.replace('적은 순','많은 순 또는 적은 순'),goal.replace('5건','5개'),goal.replace('북','동'),
+      goal+' 밀집 순위로 적어 줘.',goal+' 본점 수량은 미정이야.'])
+    assert.equal(fix(other,list+wrong),list+wrong);
+  assert.equal(fix(goal,list+wrong,['동을 4건으로 바꿔 줘.']),list+wrong);
+  assert.equal(ui.recoverDocument({...context(goal),source:'추가 자료'},list+wrong),list+wrong);
 });
 test('read time after a typographic dash and keep the choice of punctuation', () => {
   const goal = '50분 수업안을 작성해 줘.';
@@ -1159,6 +1265,65 @@ test('real OX statements and yes-or-no questions keep their truth labels and exp
   ]) assert(!issue(goal,draft+'\n해설: 무엇일까요? 답은 관찰 결과를 보면 알 수 있어요.'),draft);
 });
 
+test('OX 문제의 소개문과 미리 노출한 판정을 실제 문항과 두 선택지로 오인하지 않는다', async()=>{
+  const goal='초등학생용 과학 OX 퀴즈 하나를 써 줘. 정답과 해설은 맨 아래로.';
+  const contextQuiz={...context(goal),criteria:['문제와 풀이']};
+  const stem='물은 얼면 고체가 된다.';
+  const key='\n정답: O\n해설: 얼음은 모양을 유지하는 고체야.';
+  const meta='물이 얼면 고체가 된다는 것을 맞히는 OX 퀴즈입니다.';
+  for (const before of [meta+'\nO',meta,meta+'\n(O/X)','OX 퀴즈\nO / X',stem+'\nO',stem+'\n- **X**',
+    stem+' (O)',stem+'\n[×]',stem+'\nO / X\nO',stem+'\nO\nO','정답: O\n'+stem]) {
+    assert.match(issue(goal,before+key),/OX|정답/,before);
+  }
+  for (const before of [stem,stem+' (O/X)',stem+'\nO\nX',stem+'\n- ×\n- ○',stem+'\nO(참)\nX(거짓)',
+    stem+'\n(O) / (X)',stem+' (O) (X)','2 × 3은 6이다. (O/X)']) assert.equal(issue(goal,before+key),'',before);
+  assert.equal(issue('이 OX 문제의 정답만 알려 줘.', '정답: O'),'');
+  assert.equal(issue('과학 OX 퀴즈 하나를 만들어 줘. 정답과 해설을 문항 앞에 넣어.',key.trim()+'\n'+stem),'');
+  assert.match(issue(goal,meta+'\nO(참)\nX(거짓)'+key),/OX/);
+  const pass='{"status":"PASS","evidence":["L1"]}';
+  const raw=meta+'\nO'+key;
+  assert(!(await ui.evaluateReview(contextQuiz,raw,{local:true,request:()=>pass})).ok);
+  const replies=[stem+' (O/X)'+key,pass];
+  const corrected=await ui.evaluateReview(contextQuiz,raw,{local:true,request:()=>replies.shift()});
+  assert.equal(corrected.draft,stem+' (O/X)'+key);
+  assert.equal(replies.length,0);
+});
+
+test('한 문항의 명시적 참·거짓 기호만 바꾸고 정답과 해설은 독립적으로 재검토한다',async()=>{
+  const goal='어린이용 과학 OX 퀴즈 하나로 만들어 줘. 정답과 해설은 맨 아래로.';
+  const ctx={...context(goal),criteria:['정답과 해설이 맞는지 확인']};
+  const heading='**OX 퀴즈**\n\n1. 물은 얼면 고체가 된다.';
+  const reason='얼음은 모양을 유지하는 고체야.';
+  const raw=heading+'  \n   A. 참  \n   B. 거짓  \n\n---\n\n**정답**  \nA  \n\n**해설**  \n'+reason;
+  const expected=heading+' (O/X)\n\n정답: O\n해설: '+reason;
+  assert.equal(fix(goal,raw),expected);
+  assert.equal(fix(goal,expected),expected);
+  const reversed=raw.replace('A. 참','A. 거짓').replace('B. 거짓','B. 참');
+  assert.equal(fix(goal,reversed),expected.replace('정답: O','정답: X'));
+  assert.equal(fix(goal,reversed.replace('\nA  ','\nB  ')),expected);
+  for (const invalid of [raw.replace('A. 참','A. 거짓'),raw.replace('A. 참','B. 참'),raw.replace('A. 참','A. 액체'),
+    raw.replace('\nA  ','\nA / B '),raw.replace('\nA  ','\nC  '),raw+'\n\n해설: 다른 내용',raw.replace('1.','2.')]) {
+    assert.equal(fix(goal,invalid),invalid);
+  }
+  assert.equal(fix(goal,raw,['보기는 그대로 유지해 줘.']),raw);
+  assert.equal(ui.recoverDocument({...ctx,source:'별도 자료'},raw),raw);
+  assert.equal(fix(goal+' A/B 표기를 유지해.',raw),raw);
+  assert.match(issue(goal,expected.replace(reason,'물은 얼면 고체가 된다.')),/해설/);
+  const messages=[];
+  const result=await ui.evaluateReview(ctx,raw,{local:true,request:(prompt,purpose)=>{
+    messages.push({prompt,purpose});
+    return '{"status":"PASS","evidence":["L3,L5,L6"]}';
+  }});
+  assert.equal(result.draft,expected);
+  assert.equal(messages.length,2);
+  for (const {purpose,prompt} of messages) {
+    assert.equal(purpose,'recheck');
+    assert.match(prompt,/검토 · 대조/);
+    assert(!prompt.includes('A. 참'));
+  }
+  assert(!(await ui.evaluateReview(ctx,raw,{local:true,request:()=> 'FAIL'})).ok);
+});
+
 test('an unsupported multiple-choice format stays on hold until a fresh OX candidate is independently reviewed',async()=>{
   const ctx=context('과학 OX 퀴즈 하나와 정답을 써 줘.');
   ctx.criteria=['참과 거짓을 구분할 수 있다.'];
@@ -1432,4 +1597,150 @@ test('Story actions need their requested actor',()=>{
   const ctx={...context('주인공 하늘이 나오는 그림책을 만들어 줘.'), choices:['하늘이 신나는 노래를 부르는 장면 작성']};
   assert.match(ui.reviewIssue(ctx,'친구들이 노래를 한다. 하늘은 웃으며 그 노래를 듣는다.'),/노래/);
   assert.ok(!ui.reviewIssue(ctx,'하늘은 노래를 부른다.'));
+});
+
+test('repair proposed clock cells and linked arithmetic together, retaining title and notes of uncertain meaning', () => {
+  const goal = '9시부터 10시까지 진행표를 만들어 줘. 연주 2개는 각각 15분, 합창 20분, 나머지는 인사야.';
+  const ctx = {...context(goal), choices:['시간 배분 점검']};
+  const draft = '**축하 행사**\n\n| 시각 | 활동 | 소요 시간 |\n|---|---|---|\n' +
+    '| 09:00~09:15 | 연주 1 | 15분 |\n| 09:15~09:30 | 연주 2 | 15분 |\n' +
+    '| 09:30~09:50 | 합창 | 20분 |\n| 09:50~10:00 | 인사 | 15분 |\n\n**계산 근거**  \n' +
+    '- 총 활동 시간: 15 + 15 + 20 + 15 = 70분  \n- 시작 시각: 09:00  \n- 종료 시각: 10:00  \n' +
+    '- 남은 시간: 70분 - 60분 = 15분 → 인사 활동으로 사용  \n- 각 활동은 순차적으로 시작 시각에 포함됨.';
+  const result = ui.recoverDocument(ctx, draft);
+  assert.match(result,/인사 \| 10분/);
+  assert.match(result,/15 \+ 15 \+ 20 \+ 10 = 60분/);
+  assert.doesNotMatch(result,/70분/);
+  assert.ok(!ui.reviewIssue(ctx,result));
+  const wrongSummary = result.replace('10 = 60분','15 = 65분');
+  assert.match(engine.timeIssue(ctx,wrongSummary),/60분/);
+  assert.equal(ui.recoverDocument(ctx,wrongSummary),result);
+  const wrongLeft = result.replace('50분 = 10분','45분 = 15분');
+  assert.match(engine.timeIssue(ctx,wrongLeft),/10분/);
+  assert.equal(ui.recoverDocument(ctx,wrongLeft),result);
+  const staleLeft = result.replace('60분 - 50분','70분 - 60분');
+  assert.match(engine.timeIssue(ctx,staleLeft),/10분/);
+  assert.equal(ui.recoverDocument(ctx,staleLeft),result);
+  assert.equal(ui.recoverDocument({...ctx,choices:['인사 시간 늘리기']},draft),draft);
+  for (const other of [draft+'\n- 피아노 준비',draft.replace('인사 활동','특강 활동'),draft.replace('합창 |','합창 | 담당 |')])
+    assert.equal(ui.recoverDocument(ctx,other),other);
+});
+
+test('balance inline stage descriptions preserving instructions and ambiguous durations', () => {
+  const goal = '종이 꽃 만들기 30분 수업안을 짜 줘.';
+  const draft = '1. 준비 (5분): 도구 확인.\n2. 종이 자르기 (15분): 안전 가위로 자르기.\n3. 정리 (5분): 주변 정리.';
+  assert.match(engine.timeIssue(context(goal),draft),/25분/);
+  assert.equal(fix(goal,draft),draft.replace('정리 (5분)','정리 (10분)'));
+  const wide = draft.replaceAll('(','（').replaceAll('):','）：').replaceAll('\n','\r\n');
+  assert.equal(fix(goal,wide),wide.replace('정리 （5분','정리 （10분'));
+  for (const other of [draft.replace('도구','2분 동안 도구'), draft.replace('정리.', '동시 진행.')])
+    assert.equal(fix(goal,other),other);
+  assert.equal(fix(goal+' 준비는 5분.',draft),draft);
+  assert.equal(ui.recoverDocument({...context(goal),choices:['정리는 5분 유지']},draft),draft);
+});
+
+test('tie joined by conjunction consumes a rank while independent notes are preserved', () => {
+  const goal = '과일 판매량을 많은 순으로 정리하고 공동 순위를 표시해 줘. 밤 6개, 자두 8개, 감 6개, 귤 4개.';
+  const draft = goal.replace('량을','량')+'\n\n1. 자두: 8개  \n2. 밤 및 감: 6개 (공동 2위)  \n3. 귤: 4개';
+  assert.match(issue(goal,draft),/작성 요청/);
+  assert.ok(!issue(goal,fix(goal,draft)));
+  assert.ok(!ui.rankConflict(context(goal+' 요청문도 포함해.'),draft));
+  assert.match(fix(goal,draft),/4위.*귤/);
+  assert.equal(fix(goal,draft+'\n비고: 수확 전'),draft+'\n비고: 수확 전');
+});
+
+test('trim a seat calculation preamble only when verbatim and the full proof survives', () => {
+  const facts = '좌석이 한 줄에 9석씩 총 7줄이야. 고장 난 좌석이 3개고 예약된 좌석이 29개야. 고장 난 좌석은 예약하지 않았어.';
+  const goal = facts+' 추가 예약 가능한 수를 식과 함께 알려 줘.';
+  const result = '추가 예약 가능한 수는 31석이다. 계산식: 9 × 7 − 3 − 29 = 31석.';
+  const draft = facts+' '+result;
+  assert.equal(fix(goal,draft),result);
+  assert.equal(fix(goal+' 원문도 포함해.',draft),draft);
+  assert.equal(ui.recoverDocument({...context(goal),choices:['문제와 풀이를 함께 정리']},draft),draft);
+  assert.equal(fix(goal,draft.replace('않았어','않았어요')),draft.replace('않았어','않았어요'));
+});
+
+test('장면 표제와 바로 뒤의 장면 번호를 대조하고 과거 장면 회상은 허용한다',()=>{
+  const goal='아침마다 종을 치는 소녀의 동화를 세 장면으로 써 줘.';
+  const start='**Scene 1**\n아침마다 종을 친다.\n\n**Scene 2**\n종이 울린다.\n\n**Scene 3**\n';
+  assert.match(issue(goal,start+'두 번째 장면에서 바람처럼 달려간다.'),/장면 번호/);
+  assert.ok(!issue(goal,start+'세 번째 장면에서 종을 놓는다.'));
+  assert.ok(!issue(goal,start+'두 번째 장면에서 들은 종소리를 떠올린다.'));
+  assert.ok(!issue(goal,start+'아이들은 두 번째 종소리를 기다린다.'));
+});
+test('수수께끼가 용도만 되풀이하며 개수 비유를 유일한 모양 단서로 쓰면 교정을 시도한다',()=>{
+  const goal='정답이 선풍기인 수수께끼를 세 줄로 써 줘. 정답은 쓰지 마.';
+  const text='1. 바람을 일으키는 데 쓰이며, 두 개의 날개처럼 보인다.\n2. 여름에 자주 사용되고 색이 다양하다.\n3. 더울 때 찾는다.';
+  assert.ok(ui.vaguePuzzle(context(goal),text));
+  assert.ok(!ui.vaguePuzzle(context(goal+' 비유를 포함해.'),text));
+  assert.ok(!ui.vaguePuzzle(context(goal),text.replace('두 개의 날개처럼','둥근 모양으로')));
+});
+
+test('공손한 직접 요청을 두 언어 모두 사전식 동작으로 축약하면 어조를 보완한다',()=>{
+  const goal='‘문을 열어 주세요’를 영어와 스페인어로 번역해서 그 순서대로 두 줄만 써 줘. 언어 이름은 붙이지 마.';
+  const bare='open the door\nabrir la puerta';
+  assert.match(issue(goal,bare),/공손/);
+  assert.ok(!issue(goal.replace('열어 주세요','열어 줘'),bare));
+  assert.ok(!issue(goal,'Please open the door.\nPor favor, abrir la puerta.'));
+  assert.ok(!issue(goal,'Could you open the door?\nAbra la puerta.'));
+});
+
+test('시작만 적은 진행표는 소요 시간으로 다음 시각과 최종 종료를 검증한다',()=>{
+  const goal='16시부터 17시까지 지역 행사 진행표를 작성해 줘. 연주 2개는 각각 15분, 합창 20분, 나머지는 인사야.';
+  const draft='| 시간 | 활동 | 소요 시간 |\n|---|---|---|\n| 16:00 | 연주 1 | 15분 |\n| 16:15 | 연주 2 | 15분 |\n| 16:30 | 합창 | 20분 |\n| 16:50 | 인사 | 10분 |';
+  const bad=draft.replace('16:30','16:35').replace('16:50','17:00').replace('10분','20분');
+  for(const header of ['시간','시각','시작 시각','시작 시간']){
+    const t=s=>s.replace('| 시간 |','| '+header+' |');
+    assert.ok(!issue(goal,t(draft)));
+    for(const wrong of [bad,draft.replace('16:30','16:35'),draft.replace('16:30','16:25'),
+      draft.replace('10분','15분'),draft.replace('10분','5분'),draft.replace('16:00','16:01'),
+      draft.replace('20분','15분').replace('16:50','16:45').replace('10분','15분')])
+      assert.ok(issue(goal,t(wrong)),t(wrong));
+    const label='시간 구간과 활동 분량의 일치 여부 검사 후 조정';
+    const fixed=ui.recoverDocument({...context(goal),choices:[label],decisions:[{label,op:'edit'}]},t(bad));
+    assert.match(fixed,/16:30[^|]*\| 합창 \| 20분/);
+    assert.match(fixed,/16:50[^|]*\| 인사 \| 10분/);
+    assert.ok(!issue(goal,fixed));
+    assert.equal(fix(goal,fixed),fixed);
+    if (header.startsWith('시작')) assert.equal(fixed,t(draft));
+  }
+  for(const c of [context(goal,['시간은 그대로 두고 표만 정리해 줘.']),
+    {...context(goal),source:'앞선 자료'}, {...context(goal),choices:['인사 시작 시간을 당겨 줘']}])
+    assert.equal(ui.recoverDocument(c,bad),bad);
+  for(const other of [bad.replace('합창','합주'),bad.replace('활동 |','활동 | 담당 |'),bad+'\n유의 사항',
+    bad.replace('16:00','16:00~16:15'),bad.replace('| 시간 |','| 종료 시각 |')])
+    assert.equal(fix(goal,other),other);
+  assert.ok(!issue(goal,bad.replace('| 시간 |','| 종료 시각 |')));
+  for(const special of ['동시 진행 가능. ', '휴식과 공백을 넣어 줘. ', '이전 기록을 인용해. ']) {
+    assert.ok(!issue(special+goal,bad));
+    assert.equal(fix(special+goal,bad),bad);
+  }
+});
+
+test('시작 시각 표의 열 순서와 단위를 확인하고 복구 범위를 넘는 자료는 보존한다',()=>{
+  const goal='16시부터 17시까지 진행표를 만들어 줘. 연주 2개는 각각 15분, 합창 20분, 나머지는 인사야.';
+  const table='| 활동 | 시작시각 | 소요 시간(분) | 장소 |\n|---|---|---|---|\n' +
+    '| 연주 1 | 16:00 | 15 | 본관 |\n| 연주 2 | 16:15 | 15 | 본관 |\n| 합창 | 16:30 | 20 | 본관 |\n| 인사 | 16:50 | 10 | 본관 |';
+  assert.ok(!issue(goal,table));
+  for(const bad of [table.replace('16:30','16:31'),table.replace('16:50','16:49'),table.replace('10 |','20 |'),
+      table.replace('16:50','16:99'),table.replace('16:00 | 15','16:00 | 10').replace('16:15 | 15','16:10 | 20')]) {
+    assert.ok(issue(goal,bad),bad);
+    assert.equal(fix(goal,bad),bad);
+    assert.ok(!issue(goal,bad.replace('소요 시간(분)','점수')));
+  }
+});
+
+test('시작 시각만 요청한 경우 종료 시각을 새 열이나 구간으로 붙이지 않는다',()=>{
+  const goal='시작 시각만 보여 줘. 16시부터 17시까지 시간표를 만들어 줘. 연주 2개는 각각 15분, 합창 20분, 나머지는 인사야.';
+  const draft='| 시각 | 활동 | 소요 |\n|---|---|---|\n| 16:00 | 연주 1 | 15분 |\n| 16:15 | 연주 2 | 15분 |\n| 16:30 | 합창 | 20분 |\n| 16:50 | 인사 | 20분 |';
+  assert.equal(fix(goal,draft),draft.replace('인사 | 20분','인사 | 10분'));
+});
+
+test('독립적인 운행 시간과 대체 프로그램의 간격은 하나의 연속 행사로 합산하지 않는다',()=>{
+  const table='| 시간 | 활동 | 소요 시간 |\n|---|---|---|\n| 16:00 | 수업 | 45분 |\n| 16:15 | 미술 실습 | 45분 |';
+  assert.ok(!issue('16시부터 17시까지 둘 중 하나를 고르는 선택 프로그램 시간표를 써 줘.',table));
+  const bus = table.replace('활동','노선').replace('수업','동부').replace('미술 실습','서부');
+  // Grounding separately requires a source for real departures.
+  assert.ok(!engine.timeIssue(context('16시부터 17시까지 출발하는 버스 시간표를 작성해 줘.'),bus));
+  assert.ok(!issue('16시부터 17시까지 행사를 동시에 진행하는 시간표야.',table));
 });

@@ -1,16 +1,31 @@
 'use strict';
 
+const { sceneSections } = require('../ui/task-engine.js');
 const { ownerSlots } = require('../ui/office.js');
+const { resolutionConflicts } = require('../ui/grounding.js');
 
 // Keep the recorded patterns intact. Match natural variants only for
 // positive expectations, and retain the exact difference for audit.
 // A prohibited string is always checked against the unaltered document.
 function checkGoal({ prompt, required, forbid, file }, document, task) {
   const forms = [];
-  const owners = ownerSlots({ ...task, goal: prompt, source: file || task?.source }, document);
-  if (/장소[는가]?(?:\s*아직)?\s*(?:정해지지|확정되지|미정|미확정)/.test(prompt)) {
-    const form = document.replace(/장소[는가]?(?:\s*아직)?\s*확정되지\s*않(?:았(?:습니다|다|어요)|습니다|음)(?=[.。!\n]|$)/g, '장소 미확정');
-    if (form !== document) forms.push([form, '같은 장소에 대한 미확정 표현']);
+  const context = { ...task, goal: prompt, source: file || task?.source };
+  const owners = ownerSlots(context, document);
+  const resolved = resolutionConflicts(context, document);
+  // "미정" can refer to the venue while "미상" refers to another item.
+  // Without such a distinction, any resolved item invalidates the rule.
+  const venueOpen = /장소[는가]?(?:\s*아직)?\s*(?:정해지지|(?:확정|결정)되지|미정|미확정)/.test(prompt);
+  const othersOpen = /(?:^|\s)[가-힣]{2,12}[은는이가]\s*(?:알\s*수\s*없|미상|불명|모르|몰라)/.test(prompt);
+  const contradicts = rule => resolved.length > 0 && rule.split('|').some(term =>
+    /^(미정|미확정|정해지지)$/.test(term) ? !venueOpen || resolved.includes('장소') :
+    /^(미상|알 수 없|불명|미확인)$/.test(term) && (!othersOpen || resolved.some(field => field !== '장소')));
+  if (venueOpen) {
+    const form = document.replace(
+      /(?<![가-힣])장소[는가]?(?:\s*아직)?\s*(?:확정|결정)되지\s*않(?:았(?:습니다|다|어요|지만|으며|고)|습니다|음)(?=[.。!,，\s]|$)/g,
+      '장소 미확정'
+    );
+    if (form !== document && !resolved.includes('장소'))
+      forms.push([form, '같은 장소에 대한 미확정 표현']);
   }
   if (/빈\s*칸|공란|비워/.test(prompt)) {
     const fields = [
@@ -33,17 +48,29 @@ function checkGoal({ prompt, required, forbid, file }, document, task) {
     /(?:^|\s)([가-힣]{2,12})[은는이가]\s*(?:알\s*수\s*없|미상|불명|모르|몰라)/g
   )) {
     const form = document.replace(
-      /([가-힣]{2,12})[은는이가]\s*알려져\s*있지\s*않(?:습니다|다|음)(?=[.!?\s]|$)/g,
+      /(?<![가-힣])([가-힣]{2,12}?)(?:의\s*(?:이름|성명))?[은는이가]\s*(?:알려져\s*있지|알려지지)\s*않(?:았?습니다|았?다|음|은\s*채|았?으며|았?지만)(?=[.!?。,，\s]|$)/g,
       (match, name) => (name === field ? name + ' 미상' : match)
     );
     forms.push([form, '같은 항목의 미상 표현']);
   }
+  const numbers = '한 두 세 네 다섯 여섯 일곱 여덟 아홉 열'.split(' ');
+  const requested = /그림책|이야기|시나리오|동화/.test(prompt) && !/글자|숫자|기호|제목도|표지|해설|목차|후기/.test(prompt) &&
+    /(\d+|두|세|네|다섯|여섯|일곱|여덟|아홉|열)\s*장면/.exec(prompt);
+  const count = requested && (Number(requested[1]) || numbers.indexOf(requested[1]) + 1);
+  const sections = count && sceneSections(document);
   const equivalent = [];
   const missing = required.filter((rule) => {
+    if (contradicts(rule)) return true;
     const pattern = new RegExp(rule, 'i');
     const ownerRule = owners && rule.includes('|') && pattern.test('정보 없음') &&
       rule.split('|').every(s => /^(미정|확인|미배정|미지정|미상|정보 없음|미제공|미기재)$/.test(s));
     if (ownerRule && owners.issue) return true;
+    if (sections && rule === count + '|' + numbers[count-1]) {
+      if (sections !== count) return true;
+      if (!pattern.test(document))
+        equivalent.push({ rule, reason: '고유한 장면 제목과 본문이 ' + count + '쌍' });
+      return false;
+    }
     if (pattern.test(document)) return false;
     // Explicit literals and positional predicates must remain exact.
     if (/^\^|\$$/.test(rule) || !rule.includes('|')) return true;

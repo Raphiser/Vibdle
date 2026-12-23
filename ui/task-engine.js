@@ -3,6 +3,21 @@
 // The event log lives on conversation turns. Only material changes create a
 // version. A model may propose checks and line ranges, never a command or code.
 const TaskEngine = (() => {
+  // Infer a scene only from a complete, consistently structured section.
+  // Do not count a title, scattered emphasis or a heading without a body.
+  function sceneSections(text) {
+    const blocks = text.trim().split(/\r?\n[ \t]*\r?\n/);
+    if (blocks.length < 2) return;
+    const titles = new Set();
+    for (const block of blocks) {
+      // Front matter introduces the story and is not one of its scenes.
+      if (/^\*\*\s*(?:(?:주요\s*)?(?:등장\s*)?인물(?:\s*소개)?|(?:시간적|공간적)?\s*배경|제목|개요|주제|교훈|줄거리|기획\s*의도)\s*[:：]?\s*\*\*/.test(block.trim())) continue;
+      const heading = /^\*\*([^*\r\n]{1,80})\*\*[ \t]*\r?\n([^\r\n*]+)$/.exec(block.trim());
+      if (!heading || !heading[1].trim() || titles.has(heading[1].trim()) || !/[가-힣A-Za-z]/.test(heading[2])) return;
+      titles.add(heading[1].trim());
+    }
+    return titles.size || undefined;
+  }
   const clean = (s, limit = 180) =>
     typeof s === 'string' && !!s.trim() && s.length <= limit && !/[\x00-\x1f@$\x60{}]|VIBDLE_|:\/\//.test(s);
   const distinct = (list) => [...new Set(list)];
@@ -353,6 +368,32 @@ const TaskEngine = (() => {
           (!i || times[0].value === rows[i - 1].times[1].value))) return '';
     return '시간표의 시작, 종료와 구간 연결을 확인하세요.';
   }
+  // A single clock means a start only in a labelled programme with a
+  // separate duration. Never assume that a finish, break or parallel track
+  // has the same meaning, or infer endpoints from unlabelled quotations.
+  function programmeStarts(text) {
+    const cells = line => line.trim().replace(/^\||\|$/g,'').split('|').map(s => s.trim().replace(/\*\*/g,''));
+    const lines = text.split(/\r?\n/).filter(s => s.includes('|')).map(cells);
+    if (lines.length < 4 || lines[1].length !== lines[0].length ||
+        !lines[1].every(s => /^:?-{2,}:?$/.test(s))) return;
+    const head = lines[0];
+    const column = re => head.filter(s => re.test(s)).length === 1 ? head.findIndex(s => re.test(s)) : -1;
+    const clock = column(/^(?:시작\s*)?(?:시간|시각)$/);
+    const duration = column(/^소요(?:\s*시간)?(?:\s*\(분\))?$/);
+    if (clock < 0 || duration < 0 ||
+        head.some(s => /종료|마침|날짜|일자|요일|병행|동시|노선|편명|출발|도착|운행|열차/.test(s))) return;
+    const unitInHeader = /\(분\)$/.test(head[duration]);
+    const rows = [];
+    for (const fields of lines.slice(2)) {
+      if (fields.length !== head.length || !/^\d{1,2}:\d{2}$/.test(fields[clock])) return;
+      const start = times(fields[clock])[0];
+      const minutes = /^(\d{1,4})\s*(분)?$/.exec(fields[duration]);
+      if (!minutes || (!unitInHeader && !minutes[2])) return;
+      if (!start) return {issue:'진행표에 적힌 시작 시각을 확인하세요.'};
+      rows.push({clause:'|' + fields.join('|') + '|',times:[start,{value:start.value + Number(minutes[1])}]});
+    }
+    return {rows};
+  }
   // Compare explicit per-session durations with the actual endpoints. A
   // single grouped interval need not represent just one session.
   function programmeIssue({ goal = '', edits = [], source }, text) {
@@ -362,7 +403,7 @@ const TaskEngine = (() => {
     // itself without treating that title as an additional activity.
     const tableRows = all.filter(r => r.clause.includes('|'));
     const clauses = tableRows.length >= 2 ? tableRows : all;
-    const rows = clauses.filter(r => r.times.length === 2 && programmeInterval(r.clause));
+    let rows = clauses.filter(r => r.times.length === 2 && programmeInterval(r.clause));
     const elapsed = ({ times }) => times[1].value - times[0].value;
     for (const row of rows) {
       const duration = elapsed(row);
@@ -373,13 +414,57 @@ const TaskEngine = (() => {
     }
     // An edit may have changed the timing, order or number of activities.
     // Keep the internal row check above but never reimpose old allocations.
-    if (source || edits.length || rows.length < 2 ||
+    if (source || edits.length ||
         /동시|병행|겹치|휴식|공백|제외|변경|대신|최대|최소|약\s*\d|이내|이상|이하|내외|다음\s*날/.test(goal)) return '';
     const bounds = times(goal);
+    if (!rows.length && programmeWindow(goal) && bounds.length === 2 && bounds[1].value > bounds[0].value &&
+        !/실제|기록|발췌|일부만|쉬는\s*시간|여유|간격|병렬|중복|선택\s*(?:활동|프로그램|수업)|택일|중\s*하나/.test(goal)) {
+      const {rows: starts, issue} = programmeStarts(text) || {};
+      if (issue) return issue;
+      if (starts) {
+        const total = bounds[1].value - bounds[0].value;
+        const sum = starts.reduce((n,row) => n + elapsed(row),0);
+        if (sum !== total) return '진행표 소요 시간의 합계는 ' + sum + '분입니다. 전체 ' + total + '분에 맞추세요.';
+        const first = starts[0].times[0];
+        const offset = first.value - bounds[0].value;
+        if ((offset && (offset !== 720 || bounds.some(t => t.clear))) ||
+            programmeChainIssue([first,{value:first.value+total}],starts))
+          return '진행표의 시작 시각, 소요 시간, 다음 활동의 시작과 전체 종료 시각을 확인하세요.';
+        // A longer final slot can mask a shortened fixed activity even
+        // when every row is contiguous and the total is correct.
+        for (const [,name,each,,times] of goal.matchAll(/(?:^|[.,\s])([가-힣]{1,20})\s+(\d{1,3})\s*분(?:(씩)?\s*(\d{1,2}|한|두|세|네|다섯|여섯)\s*(?:회|번|차례))?(?!씩)/g)) {
+          const named = starts.filter(r => r.clause.split('|').includes(name));
+          // One row can group repeated sessions of the same activity.
+          const minutes = each * (times ? +times || ['한','두','세','네','다섯','여섯'].indexOf(times) + 1 : 1);
+          if (named.length === 1 && elapsed(named[0]) !== minutes)
+            return name + '에 배정한 ' + minutes + '분과 남은 시간을 확인하세요.';
+        }
+        rows = starts;
+      }
+    }
+    if (rows.length < 2) return '';
     if (programmeWindow(goal) && bounds.length === 2 && bounds.every(t => t.clear) &&
         bounds[1].value > bounds[0].value && rows.length === clauses.length) {
       const issue = programmeChainIssue(bounds, rows);
       if (issue) return issue;
+    }
+    // A correctly added equation may still contradict the table. Compare
+    // against the table's own duration even when the goal omits AM/PM.
+    if (tableRows.length && rows.length === tableRows.length && programmeWindow(goal) &&
+        !programmeChainIssue([rows[0].times[0], rows.at(-1).times[1]], rows)) {
+      const total = rows.at(-1).times[1].value - rows[0].times[0].value;
+      const rest = goal.match(/나머지(?:는|를)\s*([가-힣]{1,20}?)(?:이야|야|로\s*해|입니다|로\s*배정)[.!?]?\s*$/);
+      const residual = rest && rows.filter(r => r.clause.split('|').some(cell => cell.trim() === rest[1]));
+      for (const line of text.split(/\r?\n/)) {
+        const sum = /^\s*[-*•]\s*총\s*(?:활동\s*)?시간\s*[:：]\s*(?:\d+\s*\+\s*)+\d+\s*=\s*(\d+)분\s*$/.exec(line);
+        if (sum && +sum[1] !== total) return '전체 활동 시간은 ' + total + '분입니다. 합계를 확인하세요.';
+        const left = /^\s*[-*•]\s*남은\s*시간\s*[:：]\s*(\d+)분?\s*[-−]\s*(\d+)분?\s*=\s*(\d+)분(?:\s*→.*)?\s*$/.exec(line);
+        if (left && residual?.length === 1) {
+          const minutes = elapsed(residual[0]);
+          if (+left[1] > total || +left[3] !== minutes || +left[1] - +left[2] !== minutes)
+            return rest[1] + '에 배정한 남은 시간은 ' + minutes + '분입니다. 산식을 확인하세요.';
+        }
+      }
     }
     for (const [, name, count, minutes] of goal.matchAll(
       /(?:^|[.,\s])([가-힣]{1,20})\s+([1-9]\d?)\s*(?:개|회)[는를]?\s*각각\s*(\d{1,3})\s*분/g
@@ -676,7 +761,8 @@ const TaskEngine = (() => {
     const durations = [];
     for (const section of sections) {
       if (/선택|동시|병행|추가\s*시간|\d+\s*시간|~|∼/.test(section)) return '';
-      const part = section.match(/[（(]\s*(\d{1,3})\s*분\s*[)）]\s*$/) ||
+      if (/[)）]\s*[:：]/.test(section) && (section.match(/\d+\s*분/g) || []).length !== 1) return '';
+      const part = section.match(/[（(]\s*(\d{1,3})\s*분\s*[)）]\s*(?:[:：].*)?$/) ||
         section.match(/(?:\s+[-–—]|[:：])\s*(\d{1,3})\s*분\s*$/);
       if (!part) return '';
       total += Number(part[1]);
@@ -1248,6 +1334,15 @@ const TaskEngine = (() => {
     return split.test(text);
   }
 
+  // A ban on numbering or a request *not* to omit the names must never
+  // remove language labels. Only use a direct instruction about the label.
+  function omitLanguageLabels(goal, edits = []) {
+    if (!/번역/.test(goal)) return false;
+    const request = goal.replace(/^[‘“'"][^’”'"\n]{1,300}[’”'"][을를]/, '');
+    const last = [request,...edits].reverse().find(s=>/언어\s*(?:이름|명)/.test(s));
+    return !!last && /언어\s*(?:이름|명)\s*[은을도]?\s*(?:없이|빼고|빼\s*(?:줘|주세요)|제외하고|생략(?:해|하고|하세요)|적을\s*필요[는가]?\s*없|(?:(?:(?:번역문|번역|문장|줄|맨)?\s*(?:앞|뒤|옆)에[는도]?|따로|별도로|절대로?|굳이|전혀|일절|함께|같이)\s*){0,3}(?:붙이|쓰|표시하|표기하|기재하|적|넣|달)지\s*(?:마|말))/.test(last);
+  }
+
   function compatible(t, label) {
     if (!t || !label) return true;
     const edits = t.edits || [];
@@ -1366,8 +1461,7 @@ const TaskEngine = (() => {
     )
       return false;
     if (
-      /번역/.test(goal) &&
-      /언어\s*(?:이름|명).*(?:마|말|없이)/.test(goal) &&
+      omitLanguageLabels(goal, edits) &&
       /(?:언어\s*(?:이름|명)|언어별\s*제목).{0,6}(?:추가|붙이|삽입)/.test(label)
     )
       return false;
@@ -1560,7 +1654,7 @@ const TaskEngine = (() => {
             t.checks.push('주인공 이름은 ' + b);
         }
         t.checks = t.checks.map((s) =>
-          s.includes(b) && /바꾸|바꿔|고쳐|고치|교체|정정|수정|변경|대신|제외/.test(s) ? s : s.split(a).join(b)
+          s.includes(b) && /바꾸|바꿔|바뀌|바뀐|바꾼|바뀔|고쳐|고치|교체|정정|수정|변경|대신|대체|치환|제외/.test(s) ? s : s.split(a).join(b)
         );
       }
     }
@@ -1675,12 +1769,14 @@ const TaskEngine = (() => {
     replacementText,
     onlyNameParticlesChanged,
     operation,
+    omitLanguageLabels,
     compatible,
     listHeadingIssue,
     withoutReviewMetadata,
     problems,
     arithmetic,
     prepare,
+    sceneSections,
     planningPrompt,
     decode,
     apply,

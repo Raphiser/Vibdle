@@ -82,8 +82,117 @@ const Grounding = (() => {
     }
     return values;
   }
+  // Conflicting published times do not establish that the organiser has
+  // not chosen a time. Keep questions, conditions and uncertainty about
+  // which source is right distinct from positive claims about the event.
+  function unresolvedTime({ goal, edits = [], source = '', choices = [] }) {
+    const task = [goal, ...edits].join('\n');
+    if (!/문의|질의/.test(task) || !/확정하지|어느\s*쪽|서로\s*다|상이|불일치|상충/.test(task) ||
+        /인용|번역|그대로|가상|예시로/.test(task)) return false;
+    const facts = task + '\n' + source;
+    if (/미정|미확정|(?:확정|결정)(?:전|대기|보류|되지않|하지못|하지않)|정해지지않|정하지(?:못|않)|정해진(?:게|것이|시간이|시각이|일정이)없|아직안(?:정|결정|확정)/.test(compact([facts,...choices].join('\n'))))
+      return false;
+    return new Set(stamps(facts).filter(s => String(s.key).includes(':')).map(s => s.key)).size >= 2;
+  }
+  const timeClaim = /(?:두(?:가지)?(?:시간|시각|일정)|둘다|양쪽|두쪽|어느쪽도|(?:시작|행사|공연)?(?:시간|시각|일정))[은는이가도]?(?:모두|둘다|다)?(?:현재|아직|아직까지)?(?:미정|미확정|(?:(?:확정|결정)되지|정해지지)않(?:았|은|습|다|음))(?:은?상태)?(?:습니다|어요|다|음|입니다|이다|이에요|임|이며|이므로|상태입니다)?(?=[.。!]|$)/;
+  const standaloneTimeClaim = new RegExp('^(?:현재|아직)?' + timeClaim.source + '[.。!]?$');
+  // A causal clause asserts the premise too. Keep conditionals such as
+  // "확정되지 않았다면" and indirect questions such as "미정인지" intact.
+  const timePremise = /(?:어느쪽도|양쪽|둘다|두시간|두시각|시간|시각|일정|아직|현재)(?:은|는|이|가|도)?(?:모두|둘다)?(?:아직|현재)?(?:(?:(?:확정|결정)되지|정해지지)않(?:았으므로|았기에|았기때문에|아(?!도|야)서?|은관계로|은상태(?:로|라(?!면)서?|이므로)|았지만|았고)|미(?:확)?정(?:이라(?!면)서?|이므로|인관계로|이기에))/;
+  const needsTimeCheck = /^(?:정확한|실제)?(?:시작|행사|공연)?(?:시각|시간|일정)(?:에대한|의)?확인이필요(?:하다|합니다|해요)[.。]?$/;
+  function timeSummary(line) {
+    const rest = line.replace(timePremise, (claim,offset)=>offset === 0 ? '' : claim);
+    return needsTimeCheck.test(rest.replace(/^[,，]/,''));
+  }
+  const basisNote = /^(?:작성)?근거[:：].*(?:시각|시간|비교|확정|미정|출처)/;
+  const dateNote = /^(?:작성|인계)?(?:날짜|일자)[:：](?:미정|미확정|미상)$/;
+  const dateRequested = /날짜|일자|작성일|인계일|인수일|인계시점|인계시기|양식|서식/;
+  const blankField = /\[(?:(?:작성|인계)?(?:날짜|일자|일시)|작성일|인계일|(?:사용자|작성자|담당자|인계자|인수자)(?:이름|성명)?|이름|성명)\]/;
+  const blankLine = /^[-·•]?(?:(?:작성일|작성일자|일자|날짜|인계일|작성자|담당자|인계자|인수자|이름|성명)[:：])?\[[^\]]+\](?:확인및기록필요)?[.。]?$/;
+  const fieldsRequested = form => blankField.test(form) ||
+    /양식|서식|템플릿|빈칸|공란|비워|비운채|기입란|입력란|채워넣|채울수|직접기입|직접입력|자리표시|플레이스홀더|대괄호/.test(form);
+  const selfReview = /^검토결과[,，]?(?:제공된|주어진|원문|작성한).{0,42}(?:일치여부|일치함|일치한다|일치합니다)/;
+  function draftIssue(ctx, draft) {
+    const {goal, edits = [], source = '', choices = []} = ctx;
+    const request = [goal,...edits].join('\n');
+    if (creative.test(compact(request)) || /인용|번역|그대로|프롬프트|지시문|요청문/.test(request)) return '';
+    const form = compact([request,...choices].join('\n'));
+    if (/대체\s*(?:텍스트|문구)|이미지\s*설명/.test(request) &&
+        /(?:대체(?:텍스트|문구)|이미지설명)[^.!?。]{0,55}(?:작성|생성|묘사|설명|만들어|표현|써)(?:하|해)?(?:줘|주세요|세요|라|바랍니다|주십시오)(?=[.!。]|$)/.test(compact(draft)))
+      return '대체 텍스트를 작성해 달라는 지시를 반복하지 말고 그림에서 보이는 내용을 직접 묘사하세요.';
+    if (unresolvedTime(ctx)) {
+      const lines = draft.split(/\r?\n/).map(compact);
+      if (lines.some(s => timeClaim.test(s) || timePremise.test(s)))
+        return '시각 표기가 서로 다른 것만으로 실제 일정이 미확정이라고 단정하지 마세요. 두 출처의 차이를 설명하고 정확한 시각을 물어보세요.';
+      if (lines.some(timeSummary) && !/문의드|문의합|여쭙|[?？]|(?:확인|회신|답변)(?:을|를)?(?:부탁|요청|해주)|알려주/.test(compact(draft)))
+        return '확인이 필요하다는 요약으로 끝내지 말고 수신자에게 정확한 시각을 직접 요청하세요.';
+      if (!/근거|출처|각주/.test(form) && basisNote.test(compact(draft.trim().split(/\r?\n/).at(-1))))
+        return '문의문에 덧붙인 작성 근거 메모를 빼고 수신자에게 전달할 내용만 남기세요.';
+    }
+    if (/인계|인수인계/.test(goal) && !source) {
+      const lines = draft.split(/\r?\n/).map(compact);
+      if (!fieldsRequested(form) && lines.some(s=>blankField.test(s)))
+        return '인계문에 이름이나 날짜를 적는 빈칸이 남았어요. 자료에 없는 정보는 추측하지 말고 해당 항목을 생략하세요.';
+      if (!dateRequested.test(form) && lines.some(s => dateNote.test(s)))
+        return '자료에 없는 날짜를 미정으로 단정하지 말고 날짜 필드를 생략하세요.';
+      if (!/검토|검증|대조|평가/.test(form) && lines.some(s => selfReview.test(s)))
+        return '인계 내용에서 모델이 덧붙인 검토 결과를 빼세요.';
+    }
+    return '';
+  }
+
   function prepare(ctx, draft) {
-    const { goal = '', edits = [], source = '' } = ctx;
+    const { goal = '', edits = [], source = '', choices = [] } = ctx;
+    if (!source && !edits.length && !creative.test(compact(goal)) && !/번역|인용|그대로|프롬프트|지시문|요청문/.test(goal)) {
+      const form = compact([goal,...choices].join('\n'));
+      // Only trim an unsupported, self-contained promotional ending.
+      // The named item and the complete sensory description must remain.
+      if (/메뉴판|메뉴\s*소개/.test(goal) && !/페어링|곁들|추천|비유|조합|표로/.test(form)) {
+        draft = draft.replace(/^([^:：\n\r]{1,32})([:：][ \t]*[^\n\r.?!|]{2,64}(?:풍미|맛|향))[과와][ \t]+(?:[가-힣]{1,8}[ \t]+)?([가-힣]{1,12})[이가][ \t]+만난[ \t]+(?:특별한|새로운)[ \t]+(?:경험|맛)([.。]?[ \t]*)$/gm,
+          (line, title, sensory, ingredient, end) =>
+            title.trim() && goal.includes(title.trim()) && !/듯|같은|페어링|곁들|비유|추천/.test(line) &&
+            menuBlend(goal,source,line)===ingredient ? title+sensory+end : line);
+      }
+      if (unresolvedTime(ctx)) {
+        // Remove only standalone boilerplate. Never discard a source name,
+        // time, question, extra user information, or a requested footnote.
+        const lines = draft.trimEnd().split(/\r?\n/);
+        const count = lines.length;
+        if (timeSummary(compact(lines.at(-1))) && !/그대로|표로|제목|요약|한문장|한줄/.test(form) &&
+            new Set(stamps(lines.slice(0,-1).join('\n')).filter(s=>String(s.key).includes(':')).map(s=>s.key)).size >= 2) {
+          lines[lines.length-1] = '정확한 시각을 확인해 주세요.';
+          if (/^(?:요청된)?(?:시간|시각)비교정리결과$/.test(compact(lines[0]))) {
+            lines.shift();
+            if (!lines[0]?.trim()) lines.shift();
+          }
+          draft = lines.join(draft.includes('\r\n') ? '\r\n' : '\n');
+        }
+        if (!/근거|출처|각주/.test(form) && basisNote.test(compact(lines.at(-1))) &&
+            !/\d|[?？]|[.。!].*[가-힣A-Za-z]/.test(lines.at(-1))) {
+          lines.pop();
+          if (/^\s*(?:—|---)\s*$/.test(lines.at(-1))) lines.pop();
+        }
+        const kept = lines.filter(s => !standaloneTimeClaim.test(compact(s)));
+        const rest = kept.join(draft.includes('\r\n') ? '\r\n' : '\n').trimEnd();
+        if (kept.length < count && /\d+\s*시/.test(rest) && /문의|확인|알려|[?？]/.test(rest)) draft = rest;
+      }
+      if (/인계/.test(goal)) {
+        const lines = draft.trimEnd().split(/\r?\n/);
+        const count = lines.length;
+        const last = compact(lines.at(-1));
+        if (!/검토|검증|대조|평가/.test(form) && selfReview.test(last) && !/\d|[?？]/.test(last) &&
+            last.split(/[.。!]/).filter(Boolean).every(s => /검토|일치여부|명시|기록되|불확실|첨부되지않/.test(s)))
+          lines.pop();
+        const keepFields = fieldsRequested(form);
+        const kept = lines.filter((s,i) => {
+          const row = compact(s);
+          if (!keepFields && blankField.test(row) && blankLine.test(row) &&
+              !/날짜|작성일|일자|서명|기록필요|이름|성명/.test(form)) return false;
+          return i > 5 || dateRequested.test(form) || keepFields || !dateNote.test(row);
+        });
+        if (kept.length < count && kept.some(s => s.trim())) draft = kept.join(draft.includes('\r\n') ? '\r\n' : '\n').trimEnd();
+      }
+    }
     if (!/메일|문의|회신|답장/.test(goal) || edits.length || creative.test(compact(goal))) return draft;
     const facts = compact(goal + '\n' + source);
     // A non-binding enquiry conveys nothing about internal procurement.
@@ -324,8 +433,10 @@ const Grounding = (() => {
       }
     }
     for (const [raw, name, n, unit] of pairs) {
+      // Rank markers belong to the ordering check. They neither supply
+      // nor replace the item's quantity, even when the numbers coincide.
       const relation = new RegExp(
-        name + '(?:은|는|이|가)?[ \\t|:：,–—/-]*(?:재고|수량|총|남은 수량)?[ \\t|:：,–—/-]*(\\d+)(?![\\d.])',
+        name + '(?:은|는|이|가)?[ \\t|:：,–—/-]*(?:재고|수량|총|남은 수량)?[ \\t|:：,–—/-]*(\\d+)(?![\\d.]|[ \\t]*위)',
         'g'
       );
       const found = [...text.matchAll(relation)];
@@ -381,14 +492,179 @@ const Grounding = (() => {
       return { target, audience };
   }
 
+  // A preceding "unknown" is not evidence if the draft also asserts a
+  // resolution. Compare only explicit resolutions with user material.
+  function resolutionConflicts({goal, edits = [], source = ''}, draft) {
+    const venue = /장소[는가]?(?:\s*아직)?\s*(?:정해지지|(?:확정|결정)되지|미정|미확정)/.test(goal);
+    const unknown = new Set([...goal.matchAll(/(?:^|\s)([가-힣]{2,12})[은는이가]\s*(?:알\s*수\s*없|미상|불명|모르|몰라)/g)].map(m => m[1]));
+    if (!venue && !unknown.size) return [];
+    // "이제 진행자는 …" resolves another item, not the venue.
+    const otherItem = /(?:^|\s)(?:참가비?|회비|비용|진행자|사회자|강사|발표자|담당자|주제|인원|정원|대상|도서|메뉴|준비물)(?:[은는이가을를]?\s|$)|(?:(?<![작넓좋같많높낮깊맑밝])은|를|을)\s|[가-힣]{2}는\s/;
+    function* resolutions(text) {
+      if (venue) {
+        const clauses = text.replace(/장소[가를는]?(?:\s*아직)?\s*(?:(?:(?:확정|결정)되지|정해지지)\s*않았|미정이었)(?:지만|(?:습니다|다|어요)[.。!]\s*(?!\s*(?:이제|지금은|현재는|장소)))/g,'장소');
+        const fixed = /(?:장소[가를는]?|이제는?|지금은|현재는)[,，:： \t]*(?:이미\s*)?(?:([가-힣A-Za-z0-9]{1,16}?(?:[ \t]+[가-힣A-Za-z0-9]{1,16}?){0,2}?)(?:으로|로)\s*)?(?:(?:확정|결정)\s*(?:됐|되었|했|하였|입니다)|정해졌)(?!다면|는지|다고|다는|을\s*때)/g;
+        for (const match of clauses.matchAll(fixed)) {
+          const place = (match[1] || '').replace(/^(?:(?:장소[는가를]?|이제는?|지금은|현재는)\s*)+(?=\S)/,'');
+          if (!otherItem.test(place) && !/미정|미확정|(?:날짜|일시|시간|일정)[은는이가를]|(?:요일|\d+(?:시|일|분|월))$/.test(place))
+            yield ['장소',compact(place)];
+        }
+      }
+      if (unknown.size) {
+        const named = /(?<![가-힣])([가-힣]{2,12}?)(?:의\s*(?:이름|성명))?[은는이가]\s*([가-힣]{2,10}?)(?:(?:으로|로)\s*(?:확인(?:됐|되었)|밝혀졌|알려졌)|입니다|이다(?=[.!。,\s]|$))/g;
+        for (const [,field,name] of text.matchAll(named)) {
+          if (unknown.has(field) && !/미상|불명|모름|미확인|없음|미정|미제공|익명|무명/.test(name))
+            yield [field,name];
+        }
+      }
+    }
+    // The user can settle an item in plain words, without saying that it
+    // has been "confirmed". The last direct correction replaces the rest.
+    function* statements(text) {
+      yield* resolutions(text);
+      const stated = /(?<![가-힣])([가-힣]{2,12}?)(?:의\s*(?:이름|성명))?(?:[은는이가을를]|만)\s*([가-힣A-Za-z0-9]{1,16}?(?:[ \t]+[가-힣A-Za-z0-9]{1,16}?){0,2}?)(?:이야|야|이에요|예요|입니다|이다|(?:으로|로)\s*(?:해|하자|하고|정했|정해|바꿔|변경|수정))(?=[.!。,\s]|$|줘|주세요)/g;
+      for (const [,field,value] of text.matchAll(stated)) {
+        if ((venue && field === '장소' || unknown.has(field)) && !/미정|미확정|미상|불명|모름|아직|비밀|아니/.test(value))
+          yield [field,compact(value)];
+      }
+    }
+    const known = [goal,source].flatMap(text => [...statements(text)]);
+    const corrected = new Map(edits.flatMap(text => [...statements(text)]).filter(([,value]) => value));
+    const supported = (field, value) => {
+      if (!value) return corrected.has(field) || known.some(([key]) => key === field);
+      if (corrected.has(field)) return corrected.get(field).includes(value);
+      return known.some(([key,actual]) => key === field && actual === value);
+    };
+    return [...new Set([...resolutions(draft)].filter(([field,value]) => !supported(field,value)).map(([field]) => field))];
+  }
+
+  function invitationIssue({ goal, choices = [], edits = [], source = '' }, draft) {
+    if (!/초대장|초청장|초대문|초청문|초대글|초청글/.test(goal) || creative.test(compact(goal)) ||
+        /인용|번역|그대로|빈칸|양식|템플릿/.test(goal)) return '';
+    // A real contact in the source is not sufficient if the invitation
+    // tells readers to use an address that is missing from the invitation.
+    const contact = /[\w.+-]{1,64}@[\w.-]{1,253}\.[a-z]{2,}|\(\d{2,4}\)[ \t]*\d{3,4}[-. ]?\d{4}|\d{2,4}[-. ]?\d{3,4}[-. ]?\d{4}|(?<!\d)1[568]\d{2}[-. ]?\d{4}(?!\d)|https?:\/\/\S+|(?:카카오톡|아이디)[ \t]*[:：][ \t]*@?[a-z0-9_][a-z0-9_.-]{1,63}/gi;
+    const contactKey = value => value.replace(/[.。!，,)]*$/, '').replace(/^[\d()\s.-]+$/, phone => phone.replace(/\D/g, ''));
+    const supplied = new Set([...([goal,...edits,source].join('\n')).matchAll(contact)].map(m=>contactKey(m[0])));
+    let first, last;
+    for (const entry of draft.matchAll(contact)) {
+      if (!supplied.has(contactKey(entry[0]))) continue;
+      first ??= entry.index;
+      last = entry.index;
+    }
+    const references = draft.matchAll(/(아래|다음|위)(?:의|에\s*(?:적힌|있는|기재된))?\s*(?:연락처|전화번호|이메일\s*주소)(?:로|에|를)/g);
+    const issues = [];
+    for (const ref of references) {
+      if (first === undefined || (ref[1] === '위' ? first >= ref.index : last < ref.index + ref[0].length)) {
+        issues.push('본문에 없는 연락처를 가리키지 마세요. 연락처가 없으면 해당 안내를 빼세요.');
+        break;
+      }
+    }
+    if (!edits.length && choices.some(s => /^장소(?:를)?(?:제안|추천)(?:해달라는)?요청(?:하기)?$/.test(compact(s))) &&
+        !split(draft).some(s => /장소|곳/.test(s) && /추천|제안|알려|의견|어디/.test(s) &&
+          /주세요|주실|주시면|바랍니다|바랄게|부탁|어떨까요|어디.{0,12}[?？]/.test(s)))
+      issues.push('초대받은 분에게 모임 장소를 제안해 달라고 본문에서 직접 요청하세요.');
+    return issues.join(' ');
+  }
+
+  // An instruction not to date an exhibit is not evidence that the object
+  // lacks a date. Model suggestions also cannot establish symbolic meaning.
+  function exhibitIssue(task, source, draft) {
+    const request = compact(task);
+    if (!/전시(?:용)?(?:캡션|문구|설명|소개|해설)|박물관.{0,16}캡션/.test(request) ||
+        creative.test(request) || /상상|가상|번역|그대로인용/.test(request)) return '';
+    const facts = split(task + '\n' + source);
+    const symbol = /상징(?:하|한|합|했|해|이|입)|(?:의미|가치|상징성)(?:를|을)?(?:나타내|나타냅|지니|담고|보여)/;
+    const absent = /(?:시대|연대|제작시기|제작연도)(?:에대한|의)?(?:직접적인|구체적인)?(?:정보|기록|표기)?[은는이가]?(?:(?:포함|기록|표기|기재|명시)(?:되어있지않|되지않)|남아있지않|없(?:다|습니다|음))/;
+    const dateBan = /(?:시대|연대|제작시기|제작연도)[는은를을]?(?:추정|짐작|추측)(?:하지(?:마|말)|금지)/.test(request);
+    const meaning = s => s.replace(/상징(?:합니다|한다|해요|함|해|하다)$/, '상징');
+    const known = new Set(facts.map(meaning));
+    // Accept an era or meaning supplied by the user in different wording.
+    const material = compact(task + '\n' + source);
+    const eras = /(\d{1,4}(?:세기|년대)|통일신라|고구려|고려|조선|신라|백제|발해|[가-힣]{2}(?=시대))(?:시대)?(전기|중기|후기|초기|말기|초|말)?/g;
+    const knownEra = clause => {
+      const found = [...clause.matchAll(eras)];
+      return !!found.length && found.every(([,name,period = '']) =>
+        new RegExp(name + '(?:시대)?' + period + '(?!(?:시대)?(?:인지|가?아니|여부|(?:이?라고|으?로)(?:추정|단정|짐작|표기|쓰|적)?하?지(?:마|말)))').test(material));
+    };
+    const symbols = [];
+    for (const text of [task,source]) {
+      for (const [,subject,value] of text.matchAll(/([가-힣]{1,12})[은는이가]\s+((?:[가-힣]+\s+){0,2}?[가-힣]+)[을를]\s*상징(?!하지|하는지|한다고)/g))
+        symbols.push([subject,compact(value)]);
+      for (const [,value,subject] of text.matchAll(/([가-힣]+)[을를]\s*상징하는\s+([가-힣]+?)(?=(?:[은는이가을를의에과와]|이야|야|입니다|이에요|예요)?(?:[\s.,]|$))/g))
+        symbols.push([subject,value]);
+    }
+    // Remove only the supplied claims. Any other symbolic claim remains.
+    const extraSymbol = clause => symbols.reduce((rest,[subject,value]) => clause.includes(subject) ?
+      rest.replace(new RegExp('(^|[^와과,·])' + value + '[을를]상징','g'),'$1') : rest, clause);
+    const absenceReported = facts.some(f => absent.test(f));
+    for (const clause of split(draft)) {
+      if (known.has(meaning(clause))) continue;
+      if (dateBan && /(?:\d{1,4}(?:세기|년대)|[가-힣]{2,8}시대(?:에|의|로|때|작품)|(?:고려|조선|신라|고구려|백제|통일신라|발해)(?:전기|중기|후기|초기?|말기?)(?=에|의|로|제작|작품|그림|문헌|$))/.test(clause) &&
+          !knownEra(clause) && !/(?:어느|어떤|무슨)시대.{0,16}(?:알|확인할|판단할|추정할)수없/.test(clause))
+        return '출처로 확인되지 않은 제작 시대나 연대 추정을 제거하세요.';
+      if (symbol.test(extraSymbol(clause)) && !/상징.{0,12}(?:알|확인할|판단할)수없|상징하지않/.test(clause) &&
+          !/(?:상징|의미).{0,12}(?:해석해|추측해|상상해)/.test(request))
+        return '자료에 없는 상징이나 의미를 단정하지 마세요. 관찰한 특징과 알려지지 않은 항목을 따로 적어 주세요.';
+      if (absent.test(clause) && !absenceReported)
+        return '시대나 연대를 추정하지 말라는 요청만으로 기록이 없다고 단정할 수 없어요. 확인된 특징만 적어 주세요.';
+    }
+    return '';
+  }
+
+  // "A와 B가 조화를 이룹니다" can assert a blend even when the
+  // first term is just a taste. Only look at ingredient nouns in the
+  // blend itself, not comparisons, suggested pairings or menu names.
+  function menuBlend(task, source, draft) {
+    if (!/메뉴판|(?:메뉴|음료|음식).{0,36}(?:소개|맛|설명|문구)/.test(task) ||
+        /레시피|조합을?\s*(?:제안|추천)|개발|가상|예시|상상|아이디어|번역|인용/.test(task)) return '';
+    const ingredients = /^(?:우유|두유|연유|요구르트|요거트|생크림|휘핑크림|시럽|꿀|설탕|초콜릿|바닐라|아몬드|견과류|치즈|버터|잼|소스)$/;
+    const blend = /(?:^|[\s·,|:：])(?:([가-힣]{1,16})[과와]\s*(?:[가-힣]{1,10}\s+){0,2}?)?([가-힣]{1,16})[이가]\s*(?:서로\s*)?(?:(?:잘|완벽한|자연스러운)\s*)?(?:조화를?\s*이(?:룹니다|룬|뤄|루는|루고|루며|루어)|(만난다?|만나(?:서|는|며|고|요)?|만납니다)(?=\s|[,，]|$))/g;
+    const material = split(source + '\n' + task).reverse();
+    function supported(item) {
+      const mention = material.find(s=>s.includes(item));
+      if (!mention) return false;
+      const detail = mention.slice(mention.indexOf(item) + item.length);
+      return !/^(?:처럼|같은|를?닮은|와?비슷)|^[은는이가을를도]?(?:없이|없음|없어|빼|제외|생략|넣지않|들어가지않|사용하지않)/.test(detail);
+    }
+    for (const sentence of draft.replace(/[*_]/g,'').split(/[.!。\n]/)) {
+      if (/[?？]|(?:듯|처럼|같은|비슷|비유|떠올|닮은)|(?:여부|모르|아닙|않|없)/.test(sentence)) continue;
+      if (!/페어링|곁들|함께\s*(?:먹|마시|드|즐)|조합.{0,8}추천|세트|비유/.test(task+'\n'+sentence)) {
+        const pairing = /(?:풍미|향|맛)[이가]\s*(?:[가-힣]{1,10}\s+){0,2}?([가-힣]{1,16})[과와]\s*(?:함께\s*)?(?:조화를?\s*이(?:룹니다|룬|뤄|루는|루고|루며|루어)|어우러(?:져|집|진|지며))/g;
+        for (const [,item] of sentence.matchAll(pairing))
+          if (ingredients.test(item) && !supported(item)) return item;
+      }
+      for (const [,first,second,meet] of sentence.matchAll(blend)) {
+        if (meet && (/페어링|곁들|함께\s*(?:먹|마시|드|즐)|조합.{0,8}추천|비유/.test(task+'\n'+sentence) ||
+            /세트|아니|아닌|아닐|가정|만난\s*것\s*같/.test(sentence))) continue;
+        for (const item of [first,second]) {
+          if (item && ingredients.test(item) && !supported(item)) return item;
+        }
+      }
+    }
+    return '';
+  }
+
   function issue(ctx, draft) {
     const { goal = '', edits = [], source = '' } = ctx;
     if (!draft || !goal) return '';
     const shared = sharedState(ctx,draft);
     if (shared) return shared.issue;
+    const unsafe = draftIssue(ctx, draft);
+    if (unsafe) return unsafe;
     if (invitationAudience(ctx,draft)) return '초대한 대상을 원문과 동일하게 유지하세요.';
     const task = [goal, ...edits].join('\n'),
       scope = compact(task);
+    if (/초대[장문글]|초청[장문글]|전시|박물관/.test(scope) && !creative.test(scope) && !/번역|그대로인용|가상|상상/.test(scope)) {
+      const [field] = resolutionConflicts(ctx,draft);
+      if (field) return '자료에 없는 “' + field + '” 정보를 확정하지 말고 미정 또는 미상으로 남겨 주세요.';
+    }
+    const unsupported = invitationIssue(ctx, draft) || exhibitIssue(task, source, draft);
+    if (unsupported) return unsupported;
+    if (!creative.test(scope)) {
+      const ingredient = menuBlend(task, source, draft);
+      if (ingredient) return '원문에서 “' + ingredient + '” 재료를 확인할 수 없어요. 제공된 맛과 향만 설명하세요.';
+    }
     // A role-play may be fictional while an explicit ban on a particular
     // commitment still applies. Checking eligibility is not making the offer.
     if (/약속/.test(scope)) {
@@ -604,6 +880,6 @@ const Grounding = (() => {
       return '(' + people.join(' + ') + ') × ' + rate.price + '원 = ' + rate.total + '원';
     }
   }
-  return { issue, prepare, quantities, quantityIssue, calculatedText, needsChart, sharedState, invitationAudience };
+  return { issue, prepare, quantities, quantityIssue, calculatedText, needsChart, sharedState, invitationAudience, resolutionConflicts };
 })();
 if (typeof module !== 'undefined') module.exports = Grounding;

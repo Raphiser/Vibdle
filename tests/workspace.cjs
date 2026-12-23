@@ -1617,15 +1617,21 @@ async function check() {
   );
   ok('선택한 편집에 대한 불필요한 재질문은 보완 후 재검토하고 세 번 이내에 저장');
   await fresh();
+  const beforeCriteria = suggestions.length;
   await send('완료 요건 실험');
   await answered();
   assert.deepEqual(await page.evaluate(() => reviewContext(activeChat()).criteria), ['회의 시각', '준비물']);
   assert(!calls.at(-1).messages[0].content.includes('회의 시각'));
   assert(lastPrompt().includes('회의 시각'));
-  assert.deepEqual(JSON.parse(suggestions.at(-1).messages.at(-1).content.split('\n')[0]).criteria, [
-    '회의 시각',
-    '준비물',
-  ]);
+  const proposals = suggestions.slice(beforeCriteria).map(s => JSON.parse(s.messages.at(-1).content.split('\n')[0]));
+  assert.deepEqual(proposals[0].criteria, ['회의 시각', '준비물']);
+  assert.match(proposals[0].answer, /매출표/);
+  // If the initial suggestions failed screening, the recovery pass should
+  // work from the original request, without copying the model's assumptions.
+  assert.equal(proposals.length, 2);
+  assert.equal(proposals[1].request, '완료 요건 실험');
+  assert.equal(proposals[1].criteria, undefined);
+  assert.equal(proposals[1].answer, undefined);
   finalResponses.push('통과', '통과\n1|없는 날짜\n2|매출표', '통과\n1|L3\n2|L7');
   const checked = page.waitForEvent('download');
   await saveLatest();
