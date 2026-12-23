@@ -1034,3 +1034,12 @@ button.report-action {
   margin-top: 4px;
   overflow-wrap: anywhere;
 }
+
+.stopped-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 8px 0;
+  color: var(--dim);
+}

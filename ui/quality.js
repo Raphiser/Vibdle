@@ -129,6 +129,20 @@ function recordedEvidenceIssue(entry) {
   }
   return entry.task ? missingOwnerEvidence({ ...entry.task, criteria: entry.criteria }, text, entry.finalCheck) : '';
 }
+const noEvidence = 'AI가 조건마다 근거를 제시하지 않아 검토를 마치지 못했어요. 문서에 문제가 있다는 뜻은 아니에요.';
+// Failures of the review itself say nothing about the document.
+function readableReason(reason) {
+  if (/판정을 구분하지 못|최종 판정을 받지 못/.test(reason))
+    return 'AI의 검토 답변을 읽지 못했어요. 문서에 문제가 있다는 뜻은 아니에요. 다시 검토하거나 원문과 직접 대조해 주세요.';
+  return /최종 판정과 근거를 확인할 수 없|^검토 근거를 확인하지 못/.test(reason) ? noEvidence : reason;
+}
+function showHoldReason() {
+  const hold = $('messages').querySelector('.response:last-child .review-hold');
+  if (!hold) return;
+  hold.tabIndex = -1;
+  hold.focus({ preventScroll: true });
+  hold.scrollIntoView({ block: 'center' });
+}
 function reviewLabel(result) {
   const version = result.version ? '문서 버전 ' + result.version : '문서 버전 미기록';
   const rules = result.ruleVersion ? '검사 규칙 ' + result.ruleVersion : '검사 규칙 미기록';
@@ -276,7 +290,7 @@ function qualityStatus(container, entry) {
       rows.find((r) => !r.ok) ||
       rows.find((r) => r.line === line) ||
       rows.find((r) => result.reason?.includes(r.name) || result.reason?.includes(r.key));
-    const reason = (result.reason || '').replace(/\bL(\d+)/gi, '$1행').trim();
+    const reason = readableReason(result.reason || '').replace(/\bL(\d+)/gi, '$1행').trim();
     p.append(element('strong', '문서 다운로드 보류 · 현재 문서를 유지했어요.'));
     if (suspect) {
       const row = cellsForNotice(doc, suspect.line);
@@ -289,7 +303,7 @@ function qualityStatus(container, entry) {
       );
       if (suspect.ok) p.append(element('p', '이 행의 담당자와 기한은 일치하지만 AI가 검토를 마치지 못했어요.'));
       else p.append(element('p', '표시한 행의 담당자와 기한을 원문과 비교해 주세요.'));
-    } else p.append(element('p', reason || '검토 근거를 확인하지 못했어요.'));
+    } else p.append(element('p', reason || noEvidence));
     const conflict = !result.candidate && TaskEngine.scheduleConflict(
       entry.task || { goal: entry.initialRequest || entry.prompt }, doc
     );
@@ -309,7 +323,6 @@ function qualityStatus(container, entry) {
     }
     p.append(element('p', '검토를 다시 요청하거나 확인한 문서를 그대로 받을 수 있어요.'));
   }
-  if (result.checkedAt) p.append(element('div', reviewLabel(result), 'token-usage'));
   container.append(p);
 }
 function cellsForNotice(doc, line) {
@@ -3178,7 +3191,8 @@ async function saveFinal(entry, item, choice, recheck = false) {
         candidate,
         reason: (candidate ? '반영 전 보완안 검토 중 · ' + reason : reason).slice(0, 240),
       });
-      notifyUser(choice ? '검토를 마치지 못해 현재 결과물을 유지했어요.' : '검토를 마치지 못해 문서 다운로드를 보류했어요.', true);
+      notifyUser(choice ? '검토를 마치지 못해 현재 결과물을 유지했어요.' : '검토를 마치지 못해 저장하지 않았어요. 문서는 그대로예요.', true,
+        ['이유 보기', showHoldReason, 'ArrowUp']);
       return;
     }
     acceptReviewedDocument(chat, entry, context, original, result, op.target);

@@ -64,12 +64,25 @@ let noticeTimer;
 let externalKey = null;
 let confirming = false;
 
-function notifyUser(text, sticky = false) {
+function notifyUser(text, sticky = false, next) {
   clearTimeout(noticeTimer);
   $('notice').textContent = text;
   $('notice').hidden = !text;
+  if (text && next) $('notice').append(localButton(...next));
+  if (text && text.includes(engineGone)) {
+    // Nothing has been sent while the question is still being saved.
+    if (!operation || operation.saving) {
+      status = null;
+      statusError = text;
+      renderControls();
+    }
+    sticky = true;
+    $('notice').append(copyDraftButton());
+  }
   if (!sticky) noticeTimer = setTimeout(() => ($('notice').hidden = true), 6000);
 }
+
+const copyDraftButton = () => localButton('작성한 글 복사', () => copyAnswer($('prompt').value), 'Copy');
 
 function localButton(name, fn, glyph, className = '') {
   const b = action(name, null, glyph, { className });
@@ -121,6 +134,16 @@ function setupWorkspace() {
     else if (status.profile === 'local') void loadModels();
   };
   setInterval(refresh, 30000);
+  // The page outlives the app, so ask the app itself, not the model server.
+  setInterval(() => {
+    if (document.hidden || !status || operation || catalogLoading || harnessBusy || keyUpdating) return;
+    request('status').catch((error) => {
+      if (!error.engineOffline || operation) return;
+      status = null;
+      statusError = error.message;
+      renderControls();
+    });
+  }, 10000);
   document.addEventListener('visibilitychange', refresh);
 }
 
@@ -171,11 +194,13 @@ function connectionState() {
   return 'ready';
 }
 
+const keyRefused = () => rejectedKey !== undefined && status?.keyRevision === rejectedKey && status.profile === 'openrouter';
+
 function connectionAction() {
   const state = connectionState();
   if (state === 'changed') return confirmLocalConnection();
   if (state === 'engine' || !status) return showSettings();
-  if (state === 'key' || state === 'connect') return showKey();
+  if (state === 'key' || state === 'connect' || keyRefused()) return showKey();
   if (state === 'choose' || state === 'manual' || status.profile === 'openrouter') return showModels();
   void showQuickConnect();
 }
@@ -206,7 +231,7 @@ function renderWorkspace() {
   const profile = home ? cloudName() : '사내 AI';
   const issue = {
     changed: ['사내 AI 연결이 바뀌었어요', '전송하기 전에 변경된 서버 주소를 확인해 주세요.', '연결 확인 필요'],
-    engine: ['앱과 연결이 끊겼어요', 'Vibdle 실행 창을 확인하고 다시 연결해 주세요.', '앱 연결 필요'],
+    engine: ['앱과 연결이 끊겼어요', 'Vibdle이 종료됐을 수 있어요. 다시 실행하면 새 탭이 열려요. 작성 중인 글은 먼저 복사해 두세요.', '앱 연결 필요'],
     checking: ['연결을 확인하고 있어요', '먼저 질문을 작성해 두셔도 좋아요.', '연결 확인 중'],
     connect: ['API 연결을 확인하세요', profile + '에 연결하기 전에 전송 정보와 이용 조건을 확인하세요.', '연결 확인 필요'],
     key: reselect ? ['API 제공사를 다시 선택하세요', cloudReselectMessage, '제공사 다시 선택'] : [
@@ -246,11 +271,11 @@ function renderWorkspace() {
   $('setupKey').lastChild.textContent =
     reselect ? 'API 제공사 다시 선택' : state === 'connect' ? 'API 연결 확인' : 'API 선택 및 키 등록';
   $('connectionDot').dataset.state =
-    state === 'ready' ? 'ready' : state === 'offline' || state === 'engine' ? 'error' : 'waiting';
+    keyRefused() ? 'error' : state === 'ready' ? 'ready' : state === 'offline' || state === 'engine' ? 'error' : 'waiting';
   $('sideProfile').classList.toggle('cloud-model', home && !issue);
   $('sideProfile').textContent =
     reselect ? 'Vibdle API · 제공사 다시 선택' : home
-      ? profile + ' · ' + (issue?.[2] || modelLabel(model))
+      ? profile + ' · ' + (issue?.[2] || (keyRefused() ? 'API 키 확인 필요' : modelLabel(model)))
       : issue?.[2] || (state === 'manual' ? '직접 입력 · 미확인' : '사내 AI 연결됨');
   $('connection').title = issue?.[1] || modelLabel(model);
   $('connection').disabled = state === 'checking';
@@ -306,7 +331,7 @@ function renderWorkspace() {
       bar.append(
         element(
           'span',
-          operation.stage ||
+          (operation.received && operation.type !== 'meaning' ? '답변을 다 썼어요. 다음 선택지를 준비하고 있어요.' : operation.stage) ||
             (operation.type === 'meaning'
               ? '선택한 내용을 확인하고 있어요'
               : operation.type === 'choices'
@@ -316,13 +341,14 @@ function renderWorkspace() {
                   : '답변을 준비하고 있어요')
         )
       );
-    const stop = localButton(operation.stopping ? '중단 요청 중' : '중단', stopRequest, 'Square', 'push');
+    const stop = localButton(operation.stopping ? '중단 요청 중' : operation.received ? '선택지 건너뛰기' : '중단', stopRequest, 'Square', 'push');
     stop.disabled = !!operation.stopping;
     bar.append(stop);
   } else if (issue && state !== 'checking' && welcome.hidden) {
     bar.hidden = false;
     bar.append(element('span', issue[0]), localButton('확인하기', connectionAction, 'ArrowRight'));
-    if (state === 'offline') bar.append(action('다시 확인', 'reconnect', 'RefreshCw'));
+    if (state === 'offline' || state === 'engine') bar.append(action('다시 확인', 'reconnect', 'RefreshCw'));
+    if (state === 'engine' && $('prompt').value.trim()) bar.append(copyDraftButton());
   }
 }
 

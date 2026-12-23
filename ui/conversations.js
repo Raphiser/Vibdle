@@ -23,6 +23,8 @@ const conversations = (() => {
   let deleting = false;
   let readOnly = '';
   const retries = new Map();
+  // The last write failed because the app itself has quit.
+  let gone = false;
 
   function snapshot(chat) {
     const entries = chat.entries.map((entry) => {
@@ -113,9 +115,11 @@ const conversations = (() => {
       try {
         await work();
         failed.delete(id);
+        gone = false;
         return true;
       } catch (error) {
         failed.add(id);
+        gone = !!error.engineOffline;
         notifyUser(error.message, true);
         return false;
       } finally {
@@ -208,7 +212,7 @@ const conversations = (() => {
     selected = null;
     persistDrafts();
     indicator();
-    notifyUser('질문을 저장하지 못해 전송하지 않았어요. 새 대화의 초안을 유지했어요.', true);
+    notifyUser(gone ? engineGone : '질문을 저장하지 못해 전송하지 않았어요. 새 대화의 초안을 유지했어요.', true);
     return true;
   }
 
@@ -216,6 +220,7 @@ const conversations = (() => {
     if (tx) retries.set(chat.id, tx);
     if (chat !== activeChat() || !failed.has(chat.id) || readOnly) return;
     const retry = retries.get(chat.id);
+    if (gone && !retry) return notifyUser(engineGone, true);
     notifyUser(
       retry
         ? '답변이 이 창에만 있어요. 저장한 뒤 창을 닫으세요.'

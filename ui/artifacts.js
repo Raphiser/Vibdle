@@ -246,7 +246,7 @@ async function materialize(chat, entry, base, choice, revision) {
     op?.entry === entry &&
     model === entry.model &&
     !op.stopping &&
-    status.keyRevision === revision &&
+    status?.keyRevision === revision &&
     activeChat() === chat
   ) {
     entry.progress = '요청과 결과를 대조하고 있어요';
@@ -261,11 +261,10 @@ async function materialize(chat, entry, base, choice, revision) {
     }
   }
   if (
-    op?.stopping ||
-    op?.controller.signal.aborted ||
+    (!op?.stopping && op?.controller.signal.aborted) ||
     op !== operation ||
     entry !== chat.entries.at(-1) ||
-    status.keyRevision !== revision
+    status?.keyRevision !== revision
   ) {
     delete entry.next;
     return;

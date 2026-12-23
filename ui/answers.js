@@ -320,6 +320,7 @@ function entryMetadata(entry) {
   box.append(
     element('div', [entry.route?.server, modelLabel(modelId), modes[entry.kind]?.label].filter(Boolean).join(' · '))
   );
+  if (entry.finalCheck?.checkedAt) box.append(element('div', reviewLabel(entry.finalCheck), 'token-usage'));
   if (entry.route?.harness) box.append(harnessNote(entry.route.harness));
   if (entry.calls?.length) box.append(element('div', usageText(entry), 'token-usage'));
   if (entry.readyMs) {

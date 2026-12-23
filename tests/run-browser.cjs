@@ -5,7 +5,7 @@
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const suites = ['workspace', 'conversations-browser', 'personal-browser', 'cloud-browser', 'reliability-browser', 'documents-browser'];
+const suites = ['workspace', 'conversations-browser', 'personal-browser', 'cloud-browser', 'reliability-browser', 'documents-browser', 'recovery-browser'];
 // Needs a packaged app folder as an argument, so CI starts it on its own.
 const separate = ['installed-browser'];
 const missing = fs.readdirSync(__dirname).filter((f) => f.endsWith('-browser.cjs'))

@@ -30,7 +30,7 @@ const Turns = (() => {
   }
 
   function exportText(entry) {
-    const state = entry.responseStatus && entry.responseStatus !== 'complete' ? entry.responseStatus : status(entry);
+    const state = entry.kept ? 'cancelled' : entry.responseStatus && entry.responseStatus !== 'complete' ? entry.responseStatus : status(entry);
     const label = { cancelled: '사용자 중단', failed: '요청 실패', partial: '응답 중단', truncated: '출력 한도 도달' }[
       state
     ];
