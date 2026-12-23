@@ -249,7 +249,63 @@ pub fn remember(profile: &str, provider: &Router, report: &mut Value) {
     }
 }
 
+// A crash or power loss can leave a half-written copy next to the real file.
+fn remove_stale_copies(root: &Path) {
+    const STALE: std::time::Duration = std::time::Duration::from_secs(3600);
+    let ours = |name: &str| {
+        name.strip_prefix(".vibdle-")
+            .and_then(|s| s.strip_suffix(".tmp"))
+            .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    for entry in fs::read_dir(root).into_iter().flatten().flatten() {
+        if ours(&entry.file_name().to_string_lossy())
+            && entry.metadata().is_ok_and(|m| {
+                m.is_file()
+                    && m.modified()
+                        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > STALE))
+            })
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+#[test]
+fn only_old_unfinished_copies_are_removed() {
+    let root = std::env::temp_dir().join(format!("vibdle-stale-{}", getrandom::u64().unwrap()));
+    fs::create_dir_all(&root).unwrap();
+    let old = SystemTime::now() - std::time::Duration::from_secs(7200);
+    for (name, aged) in [
+        (".vibdle-1a.tmp", true),
+        (".vibdle-2b.tmp", false),
+        (".vibdle-note.tmp", true),
+        ("notes.tmp", true),
+    ] {
+        let file = fs::File::create(root.join(name)).unwrap();
+        if aged {
+            file.set_modified(old).unwrap();
+        }
+    }
+    replace_file(&root, &root.join("data.json"), b"{}").unwrap();
+    let mut names: Vec<_> = fs::read_dir(&root)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            ".vibdle-2b.tmp",
+            ".vibdle-note.tmp",
+            "data.json",
+            "notes.tmp"
+        ]
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 pub fn replace_file(root: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    remove_stale_copies(root);
     let id = getrandom::u64().map_err(|_| WRITE_ERROR)?;
     let tmp = root.join(format!(".vibdle-{id:x}.tmp"));
     let mut out = private_file()

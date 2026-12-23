@@ -35,6 +35,14 @@ impl Verdict {
         }
     }
 
+    // A reviewer sees only what is left. It cannot vouch for absent parts.
+    fn require_complete(self, missing: bool, filtered: bool) -> Self {
+        if self.status == "PASS" && (missing || filtered) {
+            return Self::blocked("확인할 수 없는 작업이나 필터링된 내용이 남아 있습니다.");
+        }
+        self
+    }
+
     fn parse(reply: &Value, sources: &Value) -> Self {
         let text = reply["reply"].as_str().unwrap_or_default();
         let Ok(v) = serde_json::from_str::<Self>(unfence(text)) else {
@@ -350,11 +358,8 @@ impl Engine<'_> {
                 }
             };
             self.check()?;
-            if verdict.status == "PASS" && (ctx.missing() || draft["languageAction"] == "filtered")
-            {
-                verdict =
-                    Verdict::blocked("확인할 수 없는 작업이나 필터링된 내용이 남아 있습니다.");
-            }
+            let filtered = draft["languageAction"] == "filtered";
+            verdict = verdict.require_complete(ctx.missing(), filtered);
             let context = quote_context(&input["sources"], &mut verdict);
             let mut row = json!({"stage":stage,"review":verdict});
             if let Some(text) = context {
@@ -394,6 +399,21 @@ impl Engine<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn missing_or_filtered_work_never_passes() {
+        for (missing, filtered) in [(false, false), (true, false), (false, true), (true, true)] {
+            for status in ["PASS", "ISSUES", "BLOCKED"] {
+                let mut verdict = Verdict::blocked("확인");
+                verdict.status = status.into();
+                let expected = if status == "PASS" && (missing || filtered) {
+                    "BLOCKED"
+                } else {
+                    status
+                };
+                assert_eq!(verdict.require_complete(missing, filtered).status, expected);
+            }
+        }
+    }
     #[test]
     fn cancelled_time_cannot_pass_on_a_partial_quote() {
         let src = json!({"request":"금요일 오후 3시 회의는 취소됐고 다음 주 월요일 오전 10시로 바뀌었어."});

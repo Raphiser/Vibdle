@@ -6,6 +6,35 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+// Never read or write the developer's own settings, conversations or slots.
+fn isolate(command: &mut Command) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let root = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("cli-{}-{id}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    for key in [
+        "HOME",
+        "USERPROFILE",
+        "VIBDLE_CONFIG_DIR",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+    ] {
+        command.env(key, &root);
+    }
+    for key in [
+        "RIZZ_CONFIG_DIR",
+        "VIBDLE_LANGUAGE",
+        "RIZZ_LANGUAGE",
+        "VIBDLE_LANGUAGE_REPAIR",
+        "RIZZ_LANGUAGE_REPAIR",
+    ] {
+        command.env_remove(key);
+    }
+}
+
 fn cli() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_vibdle"));
     cmd.env_remove("VIBDLE_LOCAL_API_KEY")
@@ -17,6 +46,7 @@ fn cli() -> Command {
         .env_remove("OPENAI_API_KEY")
         .env_remove("ANTHROPIC_API_KEY")
         .env_remove("GEMINI_API_KEY");
+    isolate(&mut cmd);
     cmd
 }
 
@@ -354,4 +384,159 @@ fn cli_validates_the_entire_batch_before_contacting_the_server() {
     let mut args = vec!["agents", "demo"];
     args.extend(["작업"; 32]);
     run_model(&args, "", 1024, &[false; 32]);
+}
+
+#[test]
+fn help_and_version_are_printed_to_the_standard_output() {
+    let edition = if cfg!(feature = "cloud") {
+        "API"
+    } else {
+        "Local"
+    };
+    let out = cli().arg("--version").output().unwrap();
+    assert!(out.status.success() && out.stderr.is_empty());
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap().trim(),
+        format!("vibdle {} ({edition})", env!("CARGO_PKG_VERSION"))
+    );
+    let out = cli().arg("--help").output().unwrap();
+    let help = String::from_utf8(out.stdout).unwrap();
+    for part in ["--open", "agents", "VIBDLE_CONFIG_DIR", "예시"] {
+        assert!(help.contains(part), "{part}");
+    }
+    assert_eq!(help.contains("vibdle api"), cfg!(feature = "cloud"));
+    let out = cli().arg("unknown").output().unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        error.contains("unknown") && error.contains("--help"),
+        "{error}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unreadable_arguments_and_closed_pipes_do_not_crash() {
+    use std::os::unix::ffi::OsStrExt;
+    let out = cli()
+        .args(["ask", "demo"])
+        .arg(std::ffi::OsStr::from_bytes(b"\xb0\xa1"))
+        .output()
+        .unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(!out.status.success() && error.contains("UTF-8"), "{error}");
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let out = cli().arg("--help").stdout(writer).output().unwrap();
+    let error = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        out.status.success() && !error.contains("panicked"),
+        "{error}"
+    );
+}
+
+#[test]
+fn chat_skips_empty_lines_and_keeps_mistyped_commands_local() {
+    let input = "\n첫 질문\n\n/hepl\n/help\n/continue\n/etc/hosts 설명\n";
+    let calls = run_model(&["chat", "demo"], input, 1024, &[false, false]);
+    assert_eq!(calls[0]["messages"][1]["content"], "첫 질문");
+    let last = calls[1]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["content"], "/etc/hosts 설명");
+}
+
+#[test]
+fn a_failed_task_does_not_hide_the_others_but_fails_the_run() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (stream, _, _) = request(&listener);
+        respond(stream, "200 OK", r#"{"data":[{"id":"demo"}]}"#);
+        for _ in 0..2 {
+            let (stream, _, body) = request(&listener);
+            if String::from_utf8_lossy(&body).contains("bad") {
+                respond(stream, "401 Unauthorized", "{}");
+            } else {
+                respond(
+                    stream,
+                    "200 OK",
+                    r#"{"choices":[{"message":{"content":"done"},"finish_reason":"stop"}]}"#,
+                );
+            }
+        }
+    });
+    let out = cli()
+        .env("VIBDLE_LOCAL_BASE_URL", url)
+        .args(["agents", "demo", "good", "bad"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("[1] done"));
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("[2] ") && error.contains("1개 작업 실패"),
+        "{error}"
+    );
+}
+
+#[test]
+fn the_language_setting_is_checked_and_applied() {
+    let out = cli()
+        .env("VIBDLE_LANGUAGE", "fr")
+        .env("VIBDLE_LOCAL_BASE_URL", "http://127.0.0.1:9/v1")
+        .args(["ask", "demo", "안녕"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("ko-en"));
+
+    let instruction = |language: &str| {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            let (stream, _, _) = request(&listener);
+            respond(stream, "200 OK", r#"{"data":[{"id":"demo"}]}"#);
+            let (stream, _, body) = request(&listener);
+            let reply = r#"{"choices":[{"message":{"content":"응답"},"finish_reason":"stop"}]}"#;
+            respond(stream, "200 OK", reply);
+            serde_json::from_slice::<Value>(&body).unwrap()["messages"][0]["content"].clone()
+        });
+        let out = cli()
+            .env("VIBDLE_LANGUAGE", language)
+            .env("VIBDLE_LOCAL_BASE_URL", url)
+            .args(["ask", "demo", "안녕을 일본어로 번역해 줘"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        server.join().unwrap()
+    };
+    assert_ne!(instruction("auto"), instruction("ko-en"));
+}
+
+#[test]
+fn seventeen_extension_servers_are_refused() {
+    let list = |count: usize| {
+        let mut command = cli();
+        let root = command
+            .get_envs()
+            .find_map(|(key, value)| (key == "VIBDLE_CONFIG_DIR").then_some(value?.to_owned()))
+            .unwrap();
+        let folder = std::path::PathBuf::from(root).join("local");
+        std::fs::create_dir_all(&folder).unwrap();
+        let servers = (0..count)
+            .map(|i| {
+                (
+                    format!("s{i}"),
+                    json!({"command":"vibdle-no-such-program","allowedTools":["run"]}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let config = json!({"mcpServers":servers});
+        std::fs::write(folder.join("mcp.json"), config.to_string()).unwrap();
+        command.arg("extensions").output().unwrap()
+    };
+    assert!(list(16).status.success());
+    let refused = list(17);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("16개"));
 }

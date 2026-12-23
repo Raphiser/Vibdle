@@ -5,9 +5,10 @@ pub const CONTEXT: &str = "입력이 모델의 문맥 한도를 넘었습니다.
 pub const CANCELLED: &str = "사용자가 요청을 중단했습니다.";
 
 // The order matters. A tool timeout must not suggest changing the model server.
-const KINDS: [(&str, &[&str]); 16] = [
+const KINDS: [(&str, &[&str]); 17] = [
     ("cancelled", &["요청을 중단했습니다", "브라우저 연결 종료"]),
     ("changed", &["서버 연결 정보가 변경"]),
+    ("settings", &["저장된 서버 설정을 읽지 못"]),
     ("approval", &["승인"]),
     ("context", &["문맥 한도"]),
     (

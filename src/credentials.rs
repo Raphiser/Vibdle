@@ -12,7 +12,7 @@ mod platform;
 #[path = "credentials/linux.rs"]
 mod platform;
 
-pub(crate) trait Vault: Send {
+pub(crate) trait Vault: Send + Sync {
     fn name(&self) -> &'static str;
     fn read(&self, provider: Cloud) -> Result<Option<String>, ()>;
     fn save(&self, provider: Cloud, key: &str) -> Result<(), ()>;

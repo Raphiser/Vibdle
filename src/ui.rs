@@ -174,7 +174,7 @@ impl Profile {
         match (self, body) {
             (Self::Local(_), _) => Err(Error::message(404, "이 연결에는 키 설정 기능이 없습니다.")),
             #[cfg(feature = "cloud")]
-            (Self::Cloud(state), body) => state.lock().unwrap().apply(body),
+            (Self::Cloud(state), body) => cloud::apply(state, body),
         }
     }
 }

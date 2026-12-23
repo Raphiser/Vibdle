@@ -89,9 +89,20 @@ enum Change {
     },
 }
 
+// The parser refuses 128 nested levels, and the archive adds a few of its own.
+// A deeper record would make every saved conversation unreadable.
+const MAX_DEPTH: usize = 64;
+
 fn safe_fields(value: &Value) -> bool {
+    safe_within(value, MAX_DEPTH)
+}
+
+fn safe_within(value: &Value, depth: usize) -> bool {
+    let Some(depth) = depth.checked_sub(1) else {
+        return false;
+    };
     match value {
-        Value::Array(items) => items.iter().all(safe_fields),
+        Value::Array(items) => items.iter().all(|item| safe_within(item, depth)),
         Value::Object(fields) => fields.iter().all(|(key, item)| {
             !matches!(
                 key.as_str(),
@@ -103,7 +114,7 @@ fn safe_fields(value: &Value) -> bool {
                     | "mcp"
                     | "continuing"
                     | "__proto__"
-            ) && safe_fields(item)
+            ) && safe_within(item, depth)
         }),
         _ => true,
     }
@@ -794,4 +805,32 @@ fn malformed_batch_is_isolated_even_when_selected_and_source_is_preserved() {
         }
     }
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn records_that_could_not_be_read_back_are_refused() {
+    let nest = |levels: usize| (0..levels).fold(json!(1), |inner, _| json!([inner]));
+    assert!(safe_fields(&nest(MAX_DEPTH - 1)));
+    assert!(!safe_fields(&nest(MAX_DEPTH)));
+    assert!(!safe_fields(&json!({"a":[{"apiKey":"x"}]})));
+}
+
+#[test]
+fn oversized_archives_and_old_exchanges_are_left_out() {
+    let path = std::env::temp_dir().join(format!("vibdle-size-{}", getrandom::u64().unwrap()));
+    let mut data = br#"{"activeId":null,"chats":[]}"#.to_vec();
+    data.resize(LIMIT, b' ');
+    fs::write(&path, &data).unwrap();
+    assert!(Archive::read(&path, Scope::Work).is_ok());
+    data.push(b' ');
+    fs::write(&path, &data).unwrap();
+    assert!(Archive::read(&path, Scope::Work).is_err());
+    fs::remove_file(path).unwrap();
+    let mut history = TerminalHistory::default();
+    for i in 0..10 {
+        history.push(format!("q{i}"), format!("a{i}"), "m".into(), false);
+    }
+    assert_eq!(history.complete.len(), 16);
+    assert_eq!(history.complete[0]["content"], "q2");
+    assert_eq!(history.complete[15]["content"], "a9");
 }
