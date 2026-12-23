@@ -1,5 +1,19 @@
 'use strict';
 
+// "2026. 12. 24." is a date, "[장소]: 시청" is a label and "9시~12시" is a
+// range. Markdown would read them as a list, a link target and a deletion.
+const answerTokens = {
+  def: (src) => (/^ {0,3}\[[^\]]+\]:\s*<?(?:https?:|mailto:|www\.|[/#])/i.test(src) ? false : undefined),
+};
+function keepDates(value) {
+  let fence = '';
+  return value.split('\n').map((line) => {
+    const mark = line.match(/^\s*(?:[-*+>]\s+)*(`{3,}|~{3,})/)?.[1];
+    if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length))) fence = fence ? '' : mark;
+    return fence || mark ? line : line.replace(/^( {0,3}(?:[-*+>]\s+)*\d{1,4})\.(?=\s*\d{1,2}\.(?:\s|$))/, '$1\\.');
+  }).join('\n');
+}
+
 // Render text formatting only. A model cannot create navigation, executable
 // markup, form controls, or external image requests in the workspace.
 function answerBody(value) {
@@ -9,8 +23,13 @@ function answerBody(value) {
     renderer.checkbox = ({ checked }) => (checked ? '☑ ' : '☐ ');
     renderer.html = ({ text }) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     renderer.image = ({ text }) => renderer.html({ text });
-    renderer.link = ({ text, href }) => renderer.html({ text: text === href ? text : text + ' (' + href + ')' });
-    const html = marked.parse(value, { gfm: true, breaks: true, renderer });
+    renderer.link = ({ text, href }) =>
+      renderer.html({ text: [text, 'mailto:' + text, 'http://' + text].includes(href) ? text : text + ' (' + href + ')' });
+    renderer.del = function ({ raw, tokens }) {
+      const text = this.parser.parseInline(tokens);
+      return raw.startsWith('~~') ? '<del>' + text + '</del>' : '~' + text + '~';
+    };
+    const html = new marked.Marked({ gfm: true, breaks: true, tokenizer: answerTokens }).parse(keepDates(value), { renderer });
     node.append(
       DOMPurify.sanitize(html, {
         RETURN_DOM_FRAGMENT: true,
@@ -40,7 +59,7 @@ function answerBody(value) {
           'tr',
           'td',
         ],
-        ALLOWED_ATTR: [],
+        ALLOWED_ATTR: ['start'],
         ALLOW_DATA_ATTR: false,
         ALLOW_ARIA_ATTR: false,
       })
@@ -81,11 +100,31 @@ async function copyAnswer(text) {
   }
 }
 
+// List numbers are drawn by the browser, so innerText leaves them out.
+function bodyText(body) {
+  const copy = body.cloneNode(true);
+  copy.style.whiteSpace = getComputedStyle(body).whiteSpace;
+  for (const item of copy.querySelectorAll('li')) {
+    const list = item.parentElement;
+    let depth = 0;
+    for (let up = list.parentElement; up && up !== copy; up = up.parentElement) if (/^[OU]L$/.test(up.tagName)) depth++;
+    const mark = element('span', '  '.repeat(depth) +
+      (list.tagName === 'OL' ? list.start + Array.from(list.children).indexOf(item) + '. ' : '- '));
+    mark.style.whiteSpace = 'pre';
+    const first = item.firstChild;
+    (first?.tagName === 'P' ? first : item).prepend(mark);
+  }
+  document.body.append(copy);
+  const text = copy.innerText;
+  copy.remove();
+  return text;
+}
+
 function tableText(table) {
   return Array.from(table.rows, (row) =>
     Array.from(row.cells, (cell) => {
       const value = cell.innerText.replace(/[\r\n\t]/g, ' ').trim();
-      return /^[=+@-]/.test(value) && !/^[+-]?\d[\d,.]*%?$/.test(value) ? "'" + value : value;
+      return /^[=+@-]/.test(value) && !/^[+-](?:[₩$€¥]?\d[\d,.]*\s?[%\p{L}°℃]*)?$/u.test(value) ? "'" + value : value;
     }).join('\t')
   ).join('\n');
 }
@@ -95,14 +134,7 @@ function copyActions(actions, body, question = false) {
     actions.append(
       localButton(
         '본문 복사',
-        () => {
-          const details = body.closest('details');
-          const closed = details && !details.open;
-          if (closed) details.open = true;
-          const visible = body.innerText;
-          if (closed) details.open = false;
-          return copyAnswer(visible);
-        },
+        () => copyAnswer(bodyText(body)),
         'Copy'
       )
     );
@@ -219,7 +251,7 @@ function answerActions(container, entry, item, body) {
   const actions = element('div', undefined, 'answer-actions');
   copyActions(actions, body, isClarification(item));
   if (isClarification(item)) {
-    actions.append(localButton('질문 복사', () => copyAnswer(body.innerText), 'Copy'));
+    actions.append(localButton('질문 복사', () => copyAnswer(bodyText(body)), 'Copy'));
     if (entry === activeChat()?.entries.at(-1)) {
       actions.append(localButton('답변 입력', () => $('prompt').focus(), 'SquarePen'));
     }
