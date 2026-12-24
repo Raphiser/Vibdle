@@ -717,7 +717,8 @@ test('a fact with a missing value is not permission for a future commitment or a
   const goal = '화요일 저녁 동창 모임 초대장을 써 줘. 장소는 아직 미정이야.';
   const draft = '동료 여러분을 초대합니다.\n화요일 저녁, 장소는 아직 정해지지 않았지만 곧 결정하겠습니다.';
   assert(issue(goal,draft));
-  assert(issue(goal,'화요일 저녁 동창 모임에 초대합니다. 장소는 미정입니다. 내일 확정하겠습니다.'));
+  // An unsupported promise is a warning for the reviewer and the user.
+  assert.match(ui.reviewDoubt(context(goal),'화요일 저녁 동창 모임에 초대합니다. 장소는 미정입니다. 내일 확정하겠습니다.'), /약속/);
   assert(issue(goal,'화요일 저녁 동료 모임에 초대합니다. 장소는 미정입니다.'));
   assert(!issue(goal, '화요일 저녁 동창 모임에 초대합니다. 장소는 아직 정해지지 않았습니다.'));
   const fixed = fix(goal,draft);

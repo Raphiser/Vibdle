@@ -185,7 +185,8 @@ kbd { margin-left: auto; font: 12px -apple-system, sans-serif; color: var(--dim)
 .crumb .ic { width: 16px; }
 .crumb b { margin-left: 5px; color: var(--dim); font-weight: 400; }
 
-#scroll { flex: 1; overflow: auto; scrollbar-width: thin; }
+/* The hidden announcement is positioned. Keep it inside the scrolling area so a long answer cannot push the page. */
+#scroll { position: relative; flex: 1; overflow: auto; scrollbar-width: thin; }
 .thread, .composerWrap { width: 100%; max-width: 808px; margin-inline: auto; padding-inline: clamp(28px, 3.9vw, 66px); }
 .thread { padding-block: 34px 20px; }
 

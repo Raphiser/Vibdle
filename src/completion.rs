@@ -6,6 +6,11 @@ use std::io::{BufRead, Read};
 
 type Result<T> = std::result::Result<T, String>;
 pub const BYTE_LIMIT: u64 = 16 * 1024 * 1024;
+pub const LOST: &str = "모델 응답 연결이 끊어졌습니다.";
+pub const TOOL_TEXT: &str =
+    "모델이 도구 호출 문구를 답변으로 보냈습니다. 모델 서버의 도구 파서 설정을 확인하세요.";
+const OPEN: &str = "<think>";
+const CLOSE: &str = "</think>";
 const BAD: &str = "모델이 정상적으로 응답을 마치지 못했습니다.";
 
 #[derive(Default)]
@@ -16,13 +21,35 @@ pub struct Completion {
     hidden_estimate: usize,
     prefix: String,
     in_thought: bool,
+    // This model is known to send reasoning that only has a closing tag.
+    untagged: bool,
+    closed: bool,
+}
+
+// Where reasoning without an opening tag ends. An answer that explains the tag
+// in code or in a sentence must stay whole.
+fn closing(text: &str) -> Option<usize> {
+    if text
+        .find(OPEN)
+        .is_some_and(|at| Some(at) < text.find(CLOSE))
+    {
+        return None;
+    }
+    text.match_indices(CLOSE).map(|(at, _)| at).find(|at| {
+        let before = &text[..*at];
+        let line = before.rsplit('\n').next().unwrap_or_default();
+        let after = &text[at + CLOSE.len()..];
+        before.matches("```").count().is_multiple_of(2)
+            && line.matches('`').count().is_multiple_of(2)
+            && (line.trim().is_empty() && (after.is_empty() || after.starts_with(['\n', '\r']))
+                || line.ends_with(['.', '!', '?', '。'])
+                || line.ends_with(char::is_alphanumeric) && after.starts_with(['\n', '\r']))
+    })
 }
 impl Completion {
     // Some local chat templates return a leading <think> block as content.
     // Hold split delimiters instead of forwarding them (or the private text).
     fn content(&mut self, chunk: &str) -> Result<()> {
-        const OPEN: &str = "<think>";
-        const CLOSE: &str = "</think>";
         if self.text.len() + self.prefix.len() + chunk.len() > BYTE_LIMIT as usize {
             return Err("응답 크기 제한 초과".into());
         }
@@ -46,6 +73,21 @@ impl Completion {
                 let n = self.prefix.len() - keep;
                 self.hidden_estimate += n;
                 self.prefix.drain(..n);
+                return Ok(());
+            }
+            if self.untagged && !self.prefix.trim_start().starts_with(OPEN) {
+                // Look again only when the tag may just have been completed.
+                let mut tail = self.prefix.len().saturating_sub(chunk.len() + CLOSE.len());
+                while !self.prefix.is_char_boundary(tail) {
+                    tail -= 1;
+                }
+                if let Some(at) = self.prefix[tail..].find(CLOSE) {
+                    self.hidden_estimate += tail + at;
+                    self.prefix.drain(..tail + at + CLOSE.len());
+                    self.untagged = false;
+                    self.closed = true;
+                    continue;
+                }
                 return Ok(());
             }
             let rest = self.prefix.trim_start();
@@ -104,19 +146,35 @@ impl Completion {
         }
         Ok(())
     }
-    fn finish(mut self, limit: u32) -> Result<Value> {
+    fn finish(mut self, limit: u32, untagged: &mut bool) -> Result<Value> {
         if !self.in_thought {
             self.text.push_str(&self.prefix);
+        }
+        if !self.closed
+            && let Some(at) = closing(&self.text)
+        {
+            self.hidden_estimate += at;
+            self.text.drain(..at + CLOSE.len());
+            self.closed = true;
+        }
+        if self.closed {
+            self.text
+                .drain(..self.text.len() - self.text.trim_start().len());
         }
         let truncated = match self.reason.as_deref() {
             Some("stop") => false,
             Some("length" | "max_tokens") => true,
             _ => return Err(BAD.into()),
         };
-        if self.text.trim_start().starts_with("<tool_call>")
-            || (!truncated && self.text.trim().is_empty())
-        {
-            return Err("답변이 비어 있거나 도구 파서 설정을 확인해야 합니다.".into());
+        if self.text.trim_start().starts_with("<tool_call>") {
+            return Err(TOOL_TEXT.into());
+        }
+        if !truncated && self.text.trim().is_empty() {
+            return Err(crate::failure::EMPTY.into());
+        }
+        // A complete answer without the tag means the template has changed.
+        if self.closed || !truncated {
+            *untagged = self.closed;
         }
         let mut reply = json!({"reply":self.text,"truncated":truncated,"maxTokens":limit});
         if self.hidden_estimate > 0 {
@@ -128,18 +186,22 @@ impl Completion {
         Ok(reply)
     }
 }
-pub fn json_reply(data: &Value, limit: u32) -> Result<Value> {
+pub fn json_reply(data: &Value, limit: u32, untagged: &mut bool) -> Result<Value> {
     let mut result = Completion::default();
     result.accept(data, false)?;
-    result.finish(limit)
+    result.finish(limit, untagged)
 }
 
 pub fn events(
     reader: impl BufRead,
     limit: u32,
+    untagged: &mut bool,
     mut emit: impl FnMut(Value) -> Result<()>,
 ) -> Result<Value> {
-    let mut state = Completion::default();
+    let mut state = Completion {
+        untagged: *untagged,
+        ..Completion::default()
+    };
     let mut delivered = 0;
     let mut time = std::time::Instant::now();
     // A stream repeats the provider metadata for each generated token.
@@ -153,7 +215,7 @@ pub fn events(
             .by_ref()
             .take(BYTE_LIMIT + 1)
             .read_until(b'\n', &mut bytes)
-            .map_err(|_| "모델 응답 연결이 끊어졌습니다.")? as u64;
+            .map_err(|_| LOST)? as u64;
         if size == 0 {
             break;
         }
@@ -177,7 +239,7 @@ pub fn events(
         state.accept(&data, true)?;
         let text = state.text.trim_start();
         if text.starts_with("<tool_call>") {
-            return Err("모델의 도구 파서 설정을 확인하세요.".into());
+            return Err(TOOL_TEXT.into());
         }
         if !text.is_empty() && "<tool_call>".starts_with(text) {
             continue;
@@ -187,18 +249,120 @@ pub fn events(
             || data["usage"].is_object()
         {
             emit(
-                json!({"delta":&state.text[delivered..],"estimated":(state.hidden_estimate+state.text.len()).div_ceil(3),"usage":state.usage,"maxTokens":limit}),
+                json!({"delta":&state.text[delivered..],"estimated":(state.hidden_estimate+state.prefix.len()+state.text.len()).div_ceil(3),"usage":state.usage,"maxTokens":limit}),
             )?;
             delivered = state.text.len();
             time = std::time::Instant::now();
         }
     }
-    state.finish(limit)
+    state.finish(limit, untagged)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn json_reply(data: &Value, limit: u32) -> Result<Value> {
+        super::json_reply(data, limit, &mut false)
+    }
+    fn events(
+        reader: impl BufRead,
+        limit: u32,
+        emit: impl FnMut(Value) -> Result<()>,
+    ) -> Result<Value> {
+        super::events(reader, limit, &mut false, emit)
+    }
+    fn stream(parts: &[&str], reason: &str) -> String {
+        let mut text = String::new();
+        for part in parts {
+            let part = json!({"choices":[{"delta":{"content":part}}]});
+            text.push_str(&format!("data: {part}\n\n"));
+        }
+        let end = json!({"choices":[{"delta":{},"finish_reason":reason}]});
+        text + &format!("data: {end}\n\ndata: [DONE]\n\n")
+    }
+
+    #[test]
+    fn reasoning_with_only_a_closing_tag_is_private_and_remembered() {
+        let whole = |text: &str| {
+            let data = json!({"choices":[{"finish_reason":"stop","message":{"content":text}}]});
+            json_reply(&data, 50)
+        };
+        for text in [
+            "비공개 추론\n</think>\n\n최종 답변",
+            "비공개 추론.</think>최종 답변",
+            "비공개 추론</think>\n최종 답변",
+        ] {
+            let reply = whole(text).unwrap();
+            assert_eq!(reply["reply"], "최종 답변");
+            assert_eq!(reply["reasoningDetected"], true);
+        }
+        assert_eq!(
+            whole("비공개 추론\n</think>\n").unwrap_err(),
+            crate::failure::EMPTY
+        );
+        // An answer about the tag is not reasoning.
+        for text in [
+            "`</think>` 태그는 추론의 끝입니다.",
+            "예시:\n```\n추론\n</think>\n답\n```\n끝",
+            "여기서 </think> 태그는 끝을 뜻합니다.",
+            "먼저 <think>를 쓰고\n</think>\n로 닫습니다.",
+        ] {
+            assert_eq!(whole(text).unwrap()["reply"], text);
+        }
+
+        let parts = ["비공개 ", "추론</th", "ink>\n\n최종", " 답변"];
+        let mut untagged = false;
+        let mut run = |parts: &[&str], reason: &str| {
+            let mut shown = String::new();
+            let data = stream(parts, reason);
+            let reply = super::events(data.as_bytes(), 50, &mut untagged, |e| {
+                shown.push_str(e["delta"].as_str().unwrap());
+                Ok(())
+            });
+            (reply.unwrap(), shown, untagged)
+        };
+        let (reply, _, learned) = run(&parts, "stop");
+        assert_eq!(reply["reply"], "최종 답변");
+        assert!(learned);
+        let (reply, shown, _) = run(&parts, "stop");
+        assert_eq!(reply["reply"], "최종 답변");
+        assert!(!shown.contains("비공개") && !shown.contains("think"));
+        // Nothing is lost when the model stops sending reasoning.
+        let (reply, _, learned) = run(&["짧은 답"], "length");
+        assert_eq!((&reply["reply"], learned), (&json!("짧은 답"), true));
+        let (reply, _, learned) = run(&["짧은 답"], "stop");
+        assert_eq!((&reply["reply"], learned), (&json!("짧은 답"), false));
+    }
+
+    #[test]
+    fn a_stream_is_delivered_while_it_arrives() {
+        struct Slow(std::collections::VecDeque<Vec<u8>>, Vec<u8>);
+        impl Read for Slow {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.is_empty() {
+                    let Some(next) = self.0.pop_front() else {
+                        return Ok(0);
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(130));
+                    self.1 = next;
+                }
+                let size = (&self.1[..]).read(out)?;
+                self.1.drain(..size);
+                Ok(size)
+            }
+        }
+        let text = stream(&["하나 ", "둘 ", "셋"], "stop");
+        let parts = text.split_inclusive("\n\n").map(|s| s.as_bytes().to_vec());
+        let reader = std::io::BufReader::new(Slow(parts.collect(), Vec::new()));
+        let mut deltas = Vec::new();
+        events(reader, 50, |e| {
+            deltas.push(e["delta"].as_str().unwrap().to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(deltas[..3], ["하나 ", "둘 ", "셋"]);
+    }
+
     #[test]
     fn an_answer_without_a_known_finish_reason_is_not_complete() {
         for reason in [json!(null), json!("content_filter"), json!("other")] {

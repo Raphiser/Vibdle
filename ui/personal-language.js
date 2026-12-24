@@ -114,7 +114,21 @@ const PersonalLanguage = (() => {
         return { error: '시각이 모호해요. 오전·오후를 명시하거나 24시간 형식으로 다시 알려 주세요.' };
       h = (h % 12) + (/오후|저녁|낮|점심/.test(part) || (part === '밤' && h >= 7 && h < 12) ? 12 : 0);
     }
-    return { raw: m[0].trim(), time: pad(h) + ':' + pad(min) };
+    // "3시" is far more often the afternoon than 03:00. Ask instead of guessing.
+    const unclear = !part && !/^0/.test(m[2]) && h >= 1 && h <= 7;
+    return { raw: m[0].trim(), time: pad(h) + ':' + pad(min), ...(unclear ? { unclear } : {}) };
+  }
+
+  // A pending event keeps what is known until the time and the date are both clear.
+  function complete(event) {
+    if (event.unclear) {
+      const [h, min] = event.time.split(':').map(Number);
+      const at = h + '시' + (min ? ' ' + min + '분' : '');
+      return { message: '오전 ' + at + '인가요, 오후 ' + at + '인가요? “오전”이나 “오후”로 답하거나 “취소”라고 입력하세요. 아직 저장하지 않았어요.', pending: event };
+    }
+    const { range, text, time } = event;
+    if (!range || range.start !== range.end) return { pending: { text, time, range } };
+    return { record: { kind: 'schedule', date: range.start, time, text } };
   }
 
   const typeOf = (s) =>
@@ -303,7 +317,8 @@ const PersonalLanguage = (() => {
           message: '일정 내용을 함께 알려 주세요. 예를 들어 “내일 오후 3시 치과 예약”처럼 적어 주세요.',
           prefix: '일정: ' + [range?.raw, when.raw].filter(Boolean).join(' ') + ' ',
         };
-      if (!range || range.start !== range.end) return { pending: { text: title, time: when.time, range } };
+      if (when.unclear) return complete({ text: title, time: when.time, range, unclear: true });
+      if (!range || range.start !== range.end) return complete({ text: title, time: when.time, range });
       const record = { kind: saveKind, date: range.start, time: when.time, text: title };
       if (!explicit && (uncertain.test(text) || (!when.time && bareEvent.test(title)))) {
         const topic = title.replace(/(?:인\s*것\s*같아|일\s*듯|일지도).*$/, '');
@@ -327,6 +342,18 @@ const PersonalLanguage = (() => {
     if (!pending || prefix.test(text) || opening.test(text)) return parse(text, now, previous);
     if (/^(?:취소|그만|됐어|아니|저장하지 마)[.!]?$/.test(text)) return { message: '입력을 취소했어요.' };
     const when = clock(text);
+    if (pending.unclear) {
+      const { unclear, ...known } = pending;
+      const part = text.match(/^(오전|새벽|아침|오후|낮|점심|저녁|밤)(?:이야|이에요|예요|입니다|이요|요)?[\s.!]*$/)?.[1];
+      if (part) {
+        const said = clock(part + ' ' + Number(pending.time.slice(0, 2)) + '시 ' + Number(pending.time.slice(3)) + '분');
+        return said.error ? { message: said.error, pending } : complete({ ...known, time: said.time });
+      }
+      const only = when.raw && /^(?:에|로|이야|입니다|이에요|예요|[\s.!])*$/.test(text.replace(when.raw, ''));
+      if (when.error) return { message: when.error, pending };
+      if (only) return complete({ ...known, time: when.time, ...(when.unclear ? { unclear } : {}) });
+      return parse(text, now, previous);
+    }
     // A day number by itself belongs to the same month or week we just asked about.
     const answer = text.replace(when.raw || '', '').trim();
     const dayOnly = pending.range && answer.match(/^(\d{1,2})\s*일(?:에|로|이야|입니다|이에요|해줘|[\s.!])*$/);
@@ -336,7 +363,7 @@ const PersonalLanguage = (() => {
       if (date.getDate() !== +dayOnly[1] || day(date) < pending.range.start || day(date) > pending.range.end)
         return { message: '선택한 기간에 없는 날짜예요. ' + label(pending.range.start) + '부터 ' +
           label(pending.range.end) + ' 사이의 날짜를 알려 주세요.', pending };
-      return { record: { kind: 'schedule', date: day(date), time: when.time || pending.time, text: pending.text } };
+      return complete({ text: pending.text, time: when.time || pending.time, range: { start: day(date), end: day(date) }, unclear: when.unclear });
     }
     const range = period(text, now, true);
     if (range?.error || when.error) return { message: range?.error || when.error, pending };
@@ -358,7 +385,7 @@ const PersonalLanguage = (() => {
         if (day(d) <= pending.range.end && day(shift(d, 7)) > pending.range.end) date = day(d);
         else return { message: '월과 일을 함께 적어 주세요.', pending };
       }
-      return { record: { kind: 'schedule', date, time: when.time || pending.time, text: pending.text } };
+      return complete({ text: pending.text, time: when.time || pending.time, range: { start: date, end: date }, unclear: when.unclear });
     }
     return parse(text, now, previous);
   }

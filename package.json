@@ -2,7 +2,7 @@
   "name": "vibdle-browser-tests",
   "private": true,
   "scripts": {
-    "test": "node --test tests/turns.cjs tests/task-engine.cjs tests/office.cjs tests/document-recovery.cjs tests/review-verdict.cjs tests/short-copy.cjs tests/facts.cjs tests/personal.cjs tests/replay-goals.test.cjs tests/preserve.cjs tests/rule-variants.cjs tests/save-rules.cjs tests/suite.test.cjs",
+    "test": "node --test tests/turns.cjs tests/task-engine.cjs tests/office.cjs tests/document-recovery.cjs tests/review-verdict.cjs tests/short-copy.cjs tests/facts.cjs tests/guidance.cjs tests/personal.cjs tests/replay-goals.test.cjs tests/preserve.cjs tests/rule-pairs.cjs tests/rule-variants.cjs tests/save-rules.cjs tests/suite.test.cjs",
     "test:browser": "node tests/run-browser.cjs"
   },
   "devDependencies": {

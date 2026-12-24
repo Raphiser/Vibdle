@@ -89,7 +89,7 @@ function showKey() {
     notifyUser('진행 중인 요청을 마친 뒤 API 연결을 변경해 주세요.');
     return;
   }
-  const { providers, provider, keyRevision, keyStore } = status;
+  let { providers, provider, keyRevision, keyStore } = status;
   let selected = providers.find((p) => p.id === provider);
   const form = element('form', undefined, 'cloud-form');
   const choices = element('div', undefined, 'cloud-choices');
@@ -131,6 +131,8 @@ function showKey() {
     '저장된 키를 확인하지 못했어요. 보안 저장소의 잠금과 접근 권한을 확인한 다음 비들을 다시 실행하세요.';
   const error = element('p', '', 'inline-error');
   error.setAttribute('role', 'alert');
+  error.id = 'apiKeyError';
+  input.setAttribute('aria-describedby', error.id);
   const save = action('API 키 적용 및 연결', null, 'Check', { className: 'primary', type: 'submit' });
   save.dataset.do = 'key-save';
   const browse = localButton('키 없이 공개 모델 목록 조회', () => {
@@ -146,7 +148,7 @@ function showKey() {
       if (!selected) return;
       const target = selected;
       if (target.source === 'saved' &&
-          !(await askBeforeSend('API 키를 지울까요?', [keyStore + '에서 ' + target.name + ' API 키를 지워요.'], '지우기')))
+          !(await askBeforeSend('API 키를 지울까요?', [keyStore + '에서 ' + target.name + ' API 키를 지워요.'], '지우기', true)))
         return;
       if (selected !== target || !content.contains(form)) return;
       void apply('');
@@ -155,13 +157,27 @@ function showKey() {
     'cloud-clear'
   );
 
+  const refused = () => rejectedKey === keyRevision && selected?.id === provider;
   function refresh() {
     for (const b of choices.children) {
       b.setAttribute('aria-pressed', String(b.value === selected?.id));
       b.disabled = keyUpdating;
+      const entry = providers.find((p) => p.id === b.value);
+      b.lastChild.className = entry.configured ? 'registered' : '';
+      b.lastChild.textContent = entry.configured
+        ? entry.id === provider && rejectedKey === keyRevision
+          ? '키 확인 필요'
+          : entry.id === provider && !cloudConnectionPending()
+            ? '사용 중'
+            : entry.source === 'saved'
+              ? '저장됨'
+              : '등록됨'
+        : entry.id === 'openrouter' && provider === 'openrouter'
+          ? '첫 실행 기본값'
+          : '미등록';
     }
     age.hidden = selected?.id !== 'openrouter';
-    issue.hidden = !selected || selected.configured;
+    issue.hidden = !selected || (selected.configured && !refused());
     host.hidden = note.hidden = disclosure.hidden = !selected;
     browse.hidden = provider !== 'openrouter' || selected?.id !== provider || selected.configured || !!input.value;
     browse.disabled = keyUpdating;
@@ -172,7 +188,7 @@ function showKey() {
       input.placeholder = '먼저 제공사를 선택하세요';
       return;
     }
-    input.required = !selected.configured;
+    input.required = !selected.configured || refused();
     input.disabled = clear.disabled = keyUpdating;
     clear.hidden = !selected.configured;
     const useExisting = selected.configured && !input.value.trim();
@@ -180,18 +196,18 @@ function showKey() {
     save.disabled = keyUpdating || (useExisting && connected);
     save.lastChild.textContent = keyUpdating
       ? '적용 중…'
-      : useExisting
+      : useExisting && !refused()
         ? connected
           ? '사용 중'
           : '연결하고 모델 조회'
         : 'API 키 적용 및 연결';
-    input.placeholder = selected.configured ? '키를 변경할 때만 입력하세요' : selected.name + '에서 발급받은 키';
+    input.placeholder = refused() ? '발급받은 키를 다시 입력하세요' : selected.configured ? '키를 변경할 때만 입력하세요' : selected.name + '에서 발급받은 키';
     label.textContent = selected.name + ' API 키';
     host.textContent = new URL(selected.base).hostname;
     const router = selected.id === 'openrouter';
     destination.textContent =
       '연결하면 ' + selected.name + '에 모델 목록을 요청해요. ' +
-      (router ? '조회 시 IP 주소가 전달돼요. API 키는 질문이나 진단을 요청할 때만 보내요. ' : '조회 시 IP 주소와 API 키가 전달돼요. ') +
+      (router ? '조회 시 IP 주소가 전달돼요. 키를 적용하면 맞는 키인지 OpenRouter에 한 번 확인해요. 요금은 없어요. 그 뒤에는 질문이나 진단을 요청할 때만 키를 보내요. ' : '조회 시 IP 주소와 API 키가 전달돼요. ') +
       '질문을 보내면 ' + (router ? 'OpenRouter와 모델 제공사가 ' : selected.name + '에서 ') +
       '질문·이전 대화·첨부 내용·도구 결과를 처리할 수 있고 비용이 발생할 수 있어요.';
     issuePage.href = cloudKeyPages[selected.id];
@@ -220,22 +236,13 @@ function showKey() {
         input.value = '';
         remember.checked = Boolean(keyStore);
       }
-      selected = entry;
+      selected = providers.find((p) => p.id === entry.id);
       error.hidden = true;
       refresh();
-      if (!entry.configured) input.focus();
+      if (!selected.configured) input.focus();
     });
     b.value = entry.id;
-    const state = entry.configured
-      ? entry.id === provider && !cloudConnectionPending()
-        ? '사용 중'
-        : entry.source === 'saved'
-          ? '저장됨'
-          : '등록됨'
-      : entry.id === 'openrouter' && provider === 'openrouter'
-        ? '첫 실행 기본값'
-        : '미등록';
-    b.append(element('small', state, entry.configured ? 'registered' : ''));
+    b.append(element('small'));
     choices.append(b);
   }
 
@@ -266,6 +273,11 @@ function showKey() {
           if (failure.kind === 'auth') {
             rejectedKey = data.keyRevision;
             await loadStatus(data);
+            // The refused key was stored by this window. Continue from its revision.
+            if (status?.keyRevision === data.keyRevision) {
+              ({ providers, provider, keyRevision, keyStore } = status);
+              selected = providers.find((p) => p.id === selected.id);
+            }
             throw apiError(target + '에서 이 키를 받아들이지 않았어요. 키를 끝까지 복사했는지, 폐기한 키가 아닌지 확인하세요.');
           }
           // A busy or unreachable check says nothing about the key itself.
@@ -297,6 +309,9 @@ function showKey() {
     } finally {
       keyUpdating = false;
       refresh();
+      input.toggleAttribute('aria-invalid', !error.hidden);
+      if (!error.hidden) input.setAttribute('aria-invalid', 'true');
+      if (content.contains(form) && focusLost()) input.focus();
       renderControls();
       renderMonitor();
     }
@@ -308,7 +323,7 @@ function showKey() {
     const value = input.value.trim();
     if (value || selected.configured) void apply(value || undefined);
   };
-  input.oninput = refresh;
+  input.oninput = () => { input.removeAttribute('aria-invalid'); refresh(); };
   remember.onchange = refresh;
   error.hidden = true;
   refresh();
@@ -319,6 +334,7 @@ function showKey() {
     label,
     host,
     input,
+    issue,
     option,
     note,
     element('p', storageNotice, 'diagnostic-notice'),

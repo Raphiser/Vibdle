@@ -141,7 +141,7 @@ async function check(browser, restored = false) {
       assert.equal(s.model, id + '-test');
       assert.equal(s.provider, id);
       assert.equal(s.ready, 'ready');
-      assert.ok((await q('#sideProfile').innerText()).includes(names[id]));
+      assert.ok((await q('#sideProfile').textContent()).includes(names[id]));
     };
     if (retired) await page.addInitScript(() => sessionStorage.setItem('vibdle.model.openrouter', 'stale-tab-model'));
     await page.goto(url);
@@ -268,7 +268,7 @@ async function check(browser, restored = false) {
       assert.equal(current.provider, 'anthropic');
       assert.equal(current.model, 'anthropic-example');
       assert.equal(current.ready, 'ready');
-      assert.match(await q('#sideProfile').innerText(), /Anthropic.*anthropic-example/);
+      assert.match(await q('#sideProfile').textContent(), /Anthropic.*anthropic-example/);
       assert.equal(await q('#modal').isVisible(), false);
       await page.screenshot({ path: shots + '/selection.png' });
     } else {
@@ -393,8 +393,20 @@ async function check(browser, restored = false) {
     await q('#prompt').fill('모델 변경 후 질문');
     await q('#send').click();
     await q('.ext-confirm').getByText(/openai-example/).waitFor();
-    await q('.ext-confirm').getByText('취소').click();
-    assert.equal(sends.length, before + 1);
+    assert.match(await q('.ext-confirm').innerText(), /질문 한 번에 보통|보통 1회|여러 번 요청해요/);
+    await page.keyboard.press('Escape');
+    await q('.ext-confirm').waitFor({ state: 'detached' });
+    assert.equal(sends.length, before + 1, 'Esc는 전송을 거절한다');
+    assert.equal(await q('#prompt').inputValue(), '모델 변경 후 질문');
+    // Consent covers only the model that was shown.
+    await q('#send').click();
+    await q('.ext-confirm').waitFor();
+    await page.evaluate(() => { model = 'openai-test'; });
+    await q('.ext-confirm').getByText('확인하고 보내기').click();
+    await q('.ext-confirm').waitFor({ state: 'detached' });
+    await page.waitForFunction(() => !confirming && !operation);
+    assert.equal(sends.length, before + 1, '확인창이 열린 동안 모델이 바뀌면 보내지 않는다');
+    await page.evaluate(() => { model = 'openai-example'; renderControls(); });
     console.log('PASS Vibdle API scope matches payload on first turn, follow-up, attachment and model switch');
     await openManager();
     if (useVault) {
@@ -420,10 +432,11 @@ async function check(browser, restored = false) {
     await waitReady();
     assert.equal(checks, checked + 1);
     assert.equal(await q('#connectionDot').getAttribute('data-state'), 'error');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'apiKey');
+    assert.equal(await q('#apiKey').getAttribute('aria-invalid'), 'true');
+    assert.match(await choice('openai').innerText(), /키 확인 필요/);
     refuse = false;
-    await q('#modal [data-do=close]').click();
-    await openManager();
-    await choice('openai').click();
+    // Correct the key in the same window.
     await q('#apiKey').fill('dummy-cloud-openai');
     await q('[data-do=key-save]').click();
     await q('.cloud-form').waitFor({ state: 'hidden' });

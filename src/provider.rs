@@ -77,7 +77,7 @@ impl Provider {
     pub fn local() -> Result<Self> {
         let base = crate::app_env::var("LOCAL_BASE_URL")
             .unwrap_or_else(|_| "http://127.0.0.1:8000/v1".into());
-        Self::intranet(&base, local_key())
+        Self::intranet(&base, local_key()).map_err(|e| format!("VIBDLE_LOCAL_BASE_URL · {e}"))
     }
 
     pub fn intranet(address: &str, token: Option<String>) -> Result<Self> {
@@ -89,16 +89,21 @@ impl Provider {
         token: Option<String>,
         lookup: Arc<transport::Lookup>,
     ) -> Result<Self> {
-        let base = Url::parse(&format!("{}/", address.trim_end_matches('/')))
-            .map_err(|_| "VIBDLE_LOCAL_BASE_URL 주소 오류")?;
-        if !matches!(base.scheme(), "http" | "https")
-            || !base.username().is_empty()
-            || base.password().is_some()
-            || base.query().is_some()
-            || base.fragment().is_some()
-            || !base.path().ends_with("/v1/")
-        {
-            return Err("인증정보, 쿼리 없이 /v1로 끝나는 폐쇄망 서버 주소를 입력하세요.".into());
+        let base =
+            Url::parse(&format!("{}/", address.trim_end_matches('/'))).map_err(|_| NO_SCHEME)?;
+        if !matches!(base.scheme(), "http" | "https") {
+            return Err(NO_SCHEME.into());
+        }
+        if !base.username().is_empty() || base.password().is_some() {
+            return Err("서버 주소에서 사용자 이름과 비밀번호를 빼 주세요. 인증이 필요하면 API 키로 설정하세요.".into());
+        }
+        if base.query().is_some() || base.fragment().is_some() {
+            return Err(
+                "서버 주소에서 ?나 # 뒤의 내용을 빼 주세요. 예: http://10.0.0.5:8000/v1".into(),
+            );
+        }
+        if !base.path().ends_with("/v1/") {
+            return Err(NO_V1.into());
         }
         let host = base.host_str().ok_or("호스트가 없습니다.")?;
         base.port_or_known_default().ok_or("잘못된 포트입니다.")?;
@@ -185,10 +190,15 @@ impl Provider {
     }
 
     pub fn cooling_down(&self) -> bool {
+        !self.cooldown().is_zero()
+    }
+    pub fn cooldown(&self) -> Duration {
         self.retry_after
             .lock()
             .unwrap()
-            .is_some_and(|t| t > Instant::now())
+            .map_or(Duration::ZERO, |t| {
+                t.saturating_duration_since(Instant::now())
+            })
     }
     fn pause(&self) {
         *self.retry_after.lock().unwrap() = Some(Instant::now() + Duration::from_secs(10));
@@ -383,6 +393,10 @@ impl Provider {
             if !retry {
                 return Err(if adaptation::exceeds_context(&reason) {
                     crate::failure::CONTEXT.into()
+                } else if adaptation::exceeds_output(&reason) {
+                    format!(
+                        "HTTP {code} · 답변 길이 한도가 이 모델의 최대치보다 큽니다. 설정에서 답변 길이를 줄여 주세요."
+                    )
                 } else {
                     status_error(code)
                 });
@@ -393,6 +407,9 @@ impl Provider {
             .as_u64()
             .or_else(|| body["max_completion_tokens"].as_u64())
             .ok_or("출력 한도 누락")? as u32;
+        let model = body["model"].as_str().unwrap_or_default();
+        let mut untagged = self.untagged_reasoning(model);
+        let expected = untagged;
         let first = response.prepare(&mut waiting);
         let result = if first.is_ok()
             && response
@@ -401,19 +418,21 @@ impl Provider {
                 .and_then(|header| header.to_str().ok())
                 .is_some_and(|value| value.starts_with("text/event-stream"))
         {
-            completion::events(BufReader::new(response), limit, emit)
+            completion::events(BufReader::new(response), limit, &mut untagged, emit)
         } else {
             first
-                .map_err(|e| {
-                    if e.kind() == std::io::ErrorKind::TimedOut {
-                        "모델 서버 응답 시간 초과".to_owned()
-                    } else {
-                        e.get_ref().map_or_else(String::new, |e| e.to_string())
-                    }
+                .map_err(|e| match e.kind() {
+                    std::io::ErrorKind::TimedOut => "모델 서버 응답 시간 초과".to_owned(),
+                    std::io::ErrorKind::ConnectionAborted => completion::LOST.to_owned(),
+                    // The reason the wait was stopped.
+                    _ => e.to_string(),
                 })
                 .and_then(|_| Self::data(response))
-                .and_then(|data| completion::json_reply(&data, limit))
+                .and_then(|data| completion::json_reply(&data, limit, &mut untagged))
         };
+        if result.is_ok() && untagged != expected {
+            self.remember_untagged_reasoning(model, untagged);
+        }
         if result.is_err() {
             // Report why the connection was dropped, not that it was.
             current()?;
@@ -486,6 +505,9 @@ fn transport_error(error: &reqwest::Error) -> &'static str {
         "서버 연결 실패. 주소, TLS 인증서와 네트워크를 확인하세요."
     }
 }
+const NO_SCHEME: &str =
+    "서버 주소는 http:// 또는 https://로 시작해야 합니다. 예: http://10.0.0.5:8000/v1";
+const NO_V1: &str = "주소 끝에 /v1을 붙여 주세요. 예: http://10.0.0.5:8000/v1";
 const NO_NAME: &str =
     "서버 연결 실패. 서버 이름을 찾지 못했습니다. 주소의 철자와 네트워크를 확인하세요.";
 

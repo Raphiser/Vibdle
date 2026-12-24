@@ -23,6 +23,7 @@ async function start(browser, profile, check) {
     env: {
       PATH: process.env.PATH,
       HOME: root,
+      TMPDIR: root,
       VIBDLE_CONFIG_DIR: root,
       VIBDLE_KEY_STORAGE: 'memory',
       VIBDLE_AUTO_DIAGNOSE: '0',

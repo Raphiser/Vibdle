@@ -48,7 +48,7 @@ Open **개인 비서** from the web UI header or sidebar. This separate Korean-l
 | Diary | 오늘 일기: 퇴근길에 산책을 했다. | 오늘 일기 보여줘. |
 | Memo | 설비 A의 이상 원인은 온도 센서 불량이었어. 기억해 둬. | 설비 A의 이상 원인이 뭐였지? |
 
-Use the prefixes `일정:`, `일기:` or `메모:` to specify a category. Verify the saved date and text on the card. Reply with a date for an undated event, or type “취소” to cancel. Weeks start on Monday and use the device calendar. Use explicit times such as “오후 3시” or “15:00”. When a month and day have passed, a yearless event defaults to next year. Calendar sync and reminders are unavailable.
+Use the prefixes `일정:`, `일기:` or `메모:` to specify a category. Verify the saved date and text on the card. Reply with a date for an undated event, or type “취소” to cancel. Weeks start on Monday and use the device calendar. Use explicit times such as “오후 3시” or “15:00”. For hours 1 to 7 without 오전 (AM) or 오후 (PM), the assistant asks before saving. When a month and day have passed, a yearless event defaults to next year. Calendar sync and reminders are unavailable.
 
 Negated and cancelled events do not create a new appointment. Ambiguous requests offer search and add actions. The **이전 대화** panel lists in-progress personal drafts in this tab. They are kept in memory and disappear on reload or tab close.
 
@@ -111,7 +111,7 @@ Changing an attachment or tool while a request is being prepared stops that subm
 
 Select a file, drag it into the window or paste an image. Click its name to review the content. The limits are six files, 16 MB each and 65,536 bytes for the question plus extracted text. Manual splitting does not support files.
 
-- The browser extracts editable text from PDFs with text layers (up to 150 pages), DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Check for missing pages, table order, dates, and cached formula values. No OCR or macro execution. Document requests require approval for all tool calls.
+- The browser extracts editable text from PDFs with text layers (up to 150 pages), DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Check for missing pages, table order, dates, and cached formula values. Hidden XLSX rows, columns and sheets are left out and counted. Click the filename to include them. Vibdle also reports PDF pages with unreadable text and documents locked by a password or DRM. No OCR or macro execution. Document requests require approval for all tool calls.
 - Basic supports one PNG, JPEG or WebP image with a compatible model. The browser scales and re-encodes the image as JPEG. If the model does not advertise its capabilities, check image support before sending.
 - Attachments are omitted from subsequent history. Reattach them after refresh or for further analysis. Answers and quotes may still contain excerpts.
 
@@ -166,6 +166,11 @@ Press `Ctrl+C` in the server terminal to stop Vibdle. The `api ui` launcher and 
 ~~~
 
 Interactive CLI chat saves completed turns to the same work archive as the web UI. Use `/history` to list threads and `/resume 1` to select a thread for the next prompt. Use `/clear` to start fresh while keeping previous threads. One-shot commands and piped input do not save conversations. Use `/probe` to test tool calling. Use `/help` to list the commands. Exit with `/quit`, `/exit` or `Ctrl+D`; an empty line is ignored. A server error does not end the chat. `--version` prints the version.
+
+- Starting `chat` without a model ID shows numbered candidates. Enter a number or an ID, or `/models` for the full list. An ID that is not listed must be entered twice.
+- Terminals on macOS and Linux accept long questions and multi-line pastes as one question. Press `Enter` after pasting to send. The terminal must support bracketed paste. The Windows console and piped input read one question per line, so use the web UI for multi-line material there.
+- Mistyped commands such as `/help save` or a lone `/` stay on the device. A question that starts with a path, such as `/etc/hosts explained`, is still sent.
+- `deep` ends with a verdict on standard error: `확인됨` (confirmed), `문제 발견` (issues found) or `보류` (unverified), with the reason. An unverified answer is still printed and the exit code is 0.
 
 ## Agent diagnostics
 
@@ -244,7 +249,7 @@ On Apple Silicon, extract `Vibdle-Local-macOS-arm64.zip` and run **Vibdle Local.
 
 Vibdle queries each server's `/v1/models` and `/metrics` endpoints and can reuse results for up to one second. It compares queued requests first and running requests second. When metrics are unavailable, Vibdle uses zero as the unknown queue count and estimates load from the tasks it has assigned. Ties favor measured load and rotate among equivalent servers. Connection timing is informational. [vLLM metrics](https://docs.vllm.ai/en/stable/design/metrics/) · [SGLang metrics](https://github.com/sgl-project/sglang/blob/main/docs/docs/references/production_metrics.mdx)
 
-A server that fails to return a model list is excluded from selection. A connection error, timeout, HTTP 429, or HTTP 5xx blocks new assignments to that server for 10 seconds. Vibdle skips retries for already-sent tasks. The main agent stays on its server through synthesis and review. The limit of three concurrent subagents applies across all servers.
+A server that fails to return a model list is used after the others if Vibdle has seen its models before. A connection error, timeout, HTTP 429, or HTTP 5xx blocks new assignments to that server for 10 seconds, growing to at most 60 seconds if failures continue. If no other server is available, Vibdle still sends the request to a paused server. Vibdle skips retries for already-sent tasks. The main agent stays on its server through synthesis and review. The limit of three concurrent subagents applies across all servers.
 
 ### Per-model settings with automatic routing
 
@@ -254,6 +259,10 @@ A server that fails to return a model list is excluded from selection. A connect
 - The reply and subagent details show the actual server, model, source of settings, and token settings. The composer keeps the shared default for the next request. If you chose an explicit model ID, subagents also run on servers that offer that same ID.
 
 Vibdle saves the server list in `~/.vibdle/local/servers-v1.json`, or below `local` in `VIBDLE_CONFIG_DIR`. Keys entered in the UI stay in memory, so re-enter them after restart. If the file is damaged, Vibdle still opens and shows where the file is. Saving servers again keeps the original as `servers-v1.damaged-<time>.json`. Saving an empty server list returns to the single-server environment configuration. `VIBDLE_LOCAL_API_KEY` applies only to a server matching the default address. Diagnostics for an explicit model ID stay on one server. Multi-server diagnostics and applied settings are grouped by the server address list and model ID. Reordering servers retains the same records.
+
+### Separating reasoning on the server
+
+For models that print their reasoning, such as Qwen3 or DeepSeek-R1, separate it from the answer on the server. Both vLLM and SGLang take `--reasoning-parser` with a name that matches the model, for example `--reasoning-parser qwen3`. Check your server version's documentation for the supported names. Without it, Vibdle still removes the text before `</think>`. A model that starts reasoning without an opening tag may briefly show it as answer text in its first reply.
 
 Deploy the target platform's **vibdle-local** build on an air-gapped network. Its connections are limited to the local profile. Both builds start with the local profile by default and keep the selected connection profile for the running session.
 
@@ -297,7 +306,7 @@ Download the desired installer and `SHA256SUMS.txt` from [GitHub Releases](https
 | `Vibdle-API-Windows-x64-Setup.exe` | Vibdle API | `%LOCALAPPDATA%\Programs\Vibdle API` |
 
 1. In PowerShell, compare `Get-FileHash .\Vibdle-*-Setup.exe -Algorithm SHA256` with the release checksums. The installers are unsigned. Transfer only the verified Local installer to an air-gapped network.
-2. Run the installer, then open the matching Start menu entry. Both editions can coexist under one user account without elevation. Installation and UI startup work offline with an installed browser and require no separate runtime or model. If the browser does not open, enter the printed `127.0.0.1` address.
+2. Run the installer, then open the matching Start menu entry. Both editions can coexist under one user account without elevation. Installation and UI startup work offline with an installed browser and require no separate runtime or model. If the browser does not open, copy the whole printed address, including everything after `?key=`.
 3. For **Local**, add a reachable vLLM or SGLang server in **사내 AI 연결**. For **API**, select a provider and apply your own API key in **API 선택 및 키 등록**. Optional key storage uses Windows Credential Manager. API sends prompts and attachments to the selected external service over the internet. Charges may apply. Use only public material.
 
 Press `Ctrl+C` in the console to stop the app. Uninstalling through **Installed apps** preserves settings and conversations in `%LOCALAPPDATA%\Vibdle` under `local` for Local and `openrouter` for API. Set `VIBDLE_CONFIG_DIR` to override the parent directory. To remove a saved API key, use **API 연결 관리** before uninstalling.

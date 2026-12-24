@@ -195,7 +195,7 @@ function actionRequest(prompt, choice, last) {
 // pending problem may be repaired in stages, a new regression may not
 // replace the last good version.
 function losesRequirement(t, previous, draft) {
-  const tests = [Grounding.quantityIssue, Grounding.issue, detailIssue, TaskEngine.timeIssue, Office.assignmentIssue];
+  const tests = [Grounding.quantityIssue, Grounding.error, detailIssue, TaskEngine.timeIssue, Office.assignmentIssue];
   return (
     tests.some((check) => !!check(t, draft) && !check(t, previous)) ||
     (TaskEngine.arithmetic(draft).length > 0 && !TaskEngine.arithmetic(previous).length)
@@ -307,7 +307,7 @@ async function materialize(chat, entry, base, choice, revision) {
         }
       }
       const repaired = recoverDocument({ ...t, ...material, reference: source ? [source] : [] }, draft);
-      if (repaired !== draft && !TaskEngine.problems(t.rules, repaired).length && !Grounding.issue(material, repaired)) {
+      if (repaired !== draft && !TaskEngine.problems(t.rules, repaired).length && !Grounding.error(material, repaired)) {
         draft = repaired;
         t.gaps = t.gaps.filter((message) => !TaskEngine.problems(t.rules, entry.reply).includes(message));
       }
@@ -606,6 +606,30 @@ function unassignedSchedule(goal) {
     ...rows.map(([, name, day]) => '| ' + name + ' | ' + day + '일 | 미제공 |')].join('\n');
 }
 
+// The model reviewing its own work addresses the request ("사용자 요청을 모두
+// 반영했습니다"). A finding in a report or a notice has the same headings but
+// talks about its subject, so every paragraph must refer to the request.
+function selfReview(note) {
+  const blocks = note.split(/\n\s*\n/).filter(s => s.trim());
+  // Figures are findings about the subject, not a comment on the answer.
+  return blocks.length > 0 && blocks.every(block => !/\d\s*(?:%|개|명|원|건|대)/.test(block) &&
+    /원문|초안|작성\s*(?:지시|기준|조건)|요구\s*사항|(?:제시|지정)(?:된|한)\s*조건|사용자(?:의|가)?\s*(?:요청|지시|요구)(?!\s*(?:처리|건수|량|응답))|요청(?:하신|한|된|에|의|을|과|대로|\s*(?:사항|조건|내용))|제공(?:된|한)\s*(?:자료|정보|내용)|제시됨|(?:문의|메일|본문|안내문?)\s*작성(?:함|됨)?[.。]?\s*$/.test(block) &&
+    /반영|충족|일치|부합|유지|준수|포함|지켰|지킴|확인|작성|제시|근거|없|않/.test(block));
+}
+// A ready-made table or calculation may replace an answer only when that answer
+// said nothing else. Advice or a note beside the figures belongs to the user.
+function losesText(goal, before, after) {
+  if (/(?:하고|주고|만들고|쓰고|함께)\s[^.\n]{0,24}(?:점|말|의견|이유|주의|설명|안내|소감|요약)[^.\n]{0,12}(?:써|적어|알려|작성|정리|넣어|덧붙)/.test(goal) ||
+      /(?:의견|이유|주의|설명|문구|지킬\s*점|할\s*말|안내할\s*말)[^.\n]{0,12}도\s/.test(goal)) return true;
+  if (/(?:와|과|및|,)\s*[^.\n]{0,10}(?:점|의견|이유|주의|설명|안내)[^.\n]{0,12}(?:써|적어|알려|작성|정리|넣어|덧붙)/.test(goal)) return true;
+  const known = (goal + '\n' + after).replace(/\s/g, '');
+  return before.split(/\r?\n|(?<=[.!?。])\s+/).some(line => {
+    if (/^\s*\|/.test(line)) return false;
+    const words = line.match(/[가-힣]{2,}/g) || [];
+    return words.length >= 4 && words.filter(w => known.includes(w.slice(0, 2)) || known.includes(w.slice(0, -1))).length * 2 < words.length;
+  });
+}
+
 // Identify a standalone editorial section, independent of the Markdown
 // decoration used for its heading. Do not cut a requested rubric or example.
 function editorialFooter(request, text) {
@@ -615,7 +639,8 @@ function editorialFooter(request, text) {
   const lines = text.trimEnd().split(/\r?\n/);
   const tail = lines.slice(-2).map(s => s.replace(/[*_#]/g,'').trim());
   const labels = tail.map(s => /^(?:검토\s*)?(근거|판정)\s*[:：]\s*\S/.exec(s)?.[1]);
-  const pair = labels.includes('근거') && labels.includes('판정');
+  const pair = labels.includes('근거') && labels.includes('판정') &&
+    selfReview(tail.join('\n'));
   if (/메일|초대|문의|안내문|공지|회신/.test(request)) {
     if (!/작성\s*기준|기준\s*요약/.test(request)) {
       const heading = lines.findIndex(s => /^\s*\[작성\s*기준\s*요약\]\s*$/.test(s));
@@ -649,14 +674,11 @@ function editorialFooter(request, text) {
     // Only the model's own review of the request may be cut. A section with
     // the same name in a report or a notice has findings or further content.
     const rest = text.slice(m.index + m[0].length).trim();
-    const evaluates = /원문|사용자|요청|반영|조건|충족|일치|제시됨|근거|유지|추가\s*정보|가상\s*예시/;
-    if (!body || !evaluates.test(note)) continue;
+    if (!body || !selfReview(rest)) continue;
     const divided = /\n\s*(?:[-*_]{3,}|(?:안내문|초안|본문)\s*끝[.]?)\s*$/.test(text.slice(0,m.index));
     if (/^[ \t]*\|/m.test(rest)) continue;
     const titled = /^[ \t]*(?:#{1,6}[ \t]|\*\*[^*\n]+\*\*[ \t]*$)/m.test(rest);
-    const about = titled ? /원문|사용자|요청/ : evaluates;
-    if ((titled && !divided) || rest.split(/\n\s*\n/).some(block => !about.test(block))) continue;
-    if (/검토\s*(?:결과|내역)|수정\s*내역/.test(m[0]) && !divided && !/원문|사용자|요청(?:하신|한|\s*(?:사항|조건|내용))/.test(note)) continue;
+    if (titled && !divided) continue;
     return body;
   }
 }
@@ -931,6 +953,7 @@ function recoverDocument(ctx, draft, edited = false) {
       /인용|그대로\s*(?:옮|적|써)|코드|JSON|직렬화|프로그램|정규식|원문\s*그대로/i.test([goal, ...edits].join('\n'))) return draft;
   const request = [goal, ...edits].join('\n');
   let text = draftingRemnants(ctx, draft);
+  const instead = next => next && !losesText(request, text, next) ? next : undefined;
   if (!edits.length) text = fitOxLabels(ctx,text);
   text = recoverNotice(ctx, text);
   const restored = restoreSection(ctx,text);
@@ -964,7 +987,7 @@ function recoverDocument(ctx, draft, edited = false) {
         return title && goal.includes(title);
       })) {
         const combined = before.map(row => row === matches[0] ? text.trim() : row).join('\n');
-        if (!detailIssue(ctx,combined) && !Grounding.issue(ctx,combined)) text = combined;
+        if (!detailIssue(ctx,combined) && !Grounding.error(ctx,combined)) text = combined;
       }
     }
     const rows = text.split(/\r?\n/).map(row => row.trimEnd());
@@ -1012,17 +1035,19 @@ function recoverDocument(ctx, draft, edited = false) {
   }
   if (/문의|공지|초대|안내문|메일|편지|답장/.test(goal) && !/검토|점검|평가|포함해|후기/.test(request)) {
     const boundary = /\n\s*(?:\[[^\]\n]{1,16}\]\s*\n\s*)?[*# ]*(?:결과 검토|자가 평가|검토 결과|수정 내역)[* ]*[:：]/.exec(text);
-    if (boundary && boundary.index >= 12) text = text.slice(0, boundary.index).trimEnd();
+    if (boundary && boundary.index >= 12 && selfReview(text.slice(boundary.index + boundary[0].length))) text = text.slice(0, boundary.index).trimEnd();
   }
   if (/인계|메모|공지/.test(goal) && !/작성자|작성\s*(?:일|날짜)|서명|양식/.test(request)) {
-    const body = text.replace(/(?:\n[ \t]*(?:---[ \t]*\n[ \t]*)?\[작성(?:자|일| 날짜)\s*[:：][^\]\n]{1,80}\][ \t]*)+\s*$/, '').trimEnd();
-    if (body) text = body;
+    // Keep a name the user supplied, even without calling it the author.
+    const signed = /(?:\n[ \t]*(?:---[ \t]*\n[ \t]*)?\[작성(?:자|일| 날짜)\s*[:：][^\]\n]{1,80}\][ \t]*)+\s*$/.exec(text);
+    const words = signed?.[0].replace(/작성(?:자|일| 날짜)/g, '').match(/[가-힣A-Za-z\d]{2,}/g) || [];
+    if (signed?.index > 0 && !words.some(w => request.includes(w))) text = text.slice(0, signed.index).trimEnd();
   }
   if (!edits.length && /번역/.test(goal)) return unlabelTranslations(goal, text, !edited);
   if (/번역|외국어|CSV|한\s*문단|문체|존댓말|없이\s*요약|형식만\s*유지/i.test(request)) return text;
-  if (Grounding.issue(ctx, text) || TaskEngine.arithmetic(text).length ||
+  if (Grounding.error(ctx, text) || TaskEngine.arithmetic(text).length ||
       (Grounding.needsChart(ctx) && !/[█▇■]|mermaid|[|+]\s*[-=]{3}/.test(text))) {
-    const result = Grounding.calculatedText(ctx);
+    const result = instead(Grounding.calculatedText(ctx));
     if (result) return result;
   }
   if (!edits.length) {
@@ -1060,7 +1085,7 @@ function recoverDocument(ctx, draft, edited = false) {
     const whole = Grounding.wholeDocument(goal);
     if (!whole && /계량표/.test(goal)) {
       const table = Grounding.quantities(ctx)?.measuredTable;
-      if (table && (!tableEvidence(text) || Grounding.quantityIssue(ctx, text))) return table;
+      if (table && (!tableEvidence(text) || Grounding.quantityIssue(ctx, text)) && instead(table)) return table;
     }
     if (/대화|대본/.test(goal)) {
       const proof = /(?:직원|상담원|담당자)[이가은는].{0,35}?\s([가-힣]{2,10})[을를]\s*요청/.exec(goal)?.[1];
@@ -1085,7 +1110,7 @@ function recoverDocument(ctx, draft, edited = false) {
       rows.splice(at,0,detail);
       text = rows.join('\n');
     }
-    if (!whole && !tableEvidence(text)) text = unassignedSchedule(goal) || weekdayTable(goal) || text;
+    if (!whole && !tableEvidence(text)) text = instead(unassignedSchedule(goal) || weekdayTable(goal)) || text;
     if (!whole && /진행표|시간표|일정표/.test(goal)) {
       const existing = tableEvidence(text) || /^\s*\|/m.test(text);
       const selections = [...(ctx.choices || []), ...(ctx.decisions || []).map(d => d.label)];
@@ -1098,11 +1123,11 @@ function recoverDocument(ctx, draft, edited = false) {
       if ((!existing && !selections.length) ||
           (existing && selections.every(formattingOnly) && (TaskEngine.timeIssue(ctx, text) || TaskEngine.arithmetic(text).length))) {
         const schedule = allocatedSchedule(goal, existing ? text : '');
-        if (schedule && !TaskEngine.timeIssue(ctx, schedule) && !TaskEngine.arithmetic(schedule).length) return schedule;
+        if (schedule && !TaskEngine.timeIssue(ctx, schedule) && !TaskEngine.arithmetic(schedule).length && instead(schedule)) return schedule;
       }
     }
     const signs = routeSigns(ctx);
-    if (!whole && signs && (TaskEngine.problems(rules, text).length || routeMismatch(signs, text))) return signs;
+    if (!whole && signs && (TaskEngine.problems(rules, text).length || routeMismatch(signs, text)) && instead(signs)) return signs;
     text = balancedLesson(ctx, text) || text;
     const role = /(?:^|\s)([가-힣]{2,16})[이가]\s+(?:나오는|등장하는)\s+(?:그림책|동화|이야기)/.exec(goal);
     const hero = /주인공\s*이름(?:은|이)\s*([가-힣]{1,16}?)(?:이야|야|입니다)[.! ]*$/.exec(goal);
@@ -1130,7 +1155,7 @@ function recoverDocument(ctx, draft, edited = false) {
     if (!whole && rank && plainRanking(goal,text,rank) &&
         (asTable || /^\s*\d+[.)]\s+/m.test(text) || Office.rankIssue(ctx, text) || rankConflict(ctx,text,rank) ||
          Grounding.quantityIssue(ctx, text) || (copied && text.trimStart().startsWith(copied))))
-      return rankedCounts(rank,asTable);
+    { const ranking = instead(rankedCounts(rank,asTable)); if (ranking) return ranking; }
   }
   if (!edits.length) text = exhibitFacts(goal, text) || text;
   const pair = TaskEngine.quotedEdit(edits.at(-1) || '');
@@ -1140,7 +1165,7 @@ function recoverDocument(ctx, draft, edited = false) {
     if (updated && !TaskEngine.problems(rules, updated).length) text = updated;
   }
   const roster = rosterSentences(ctx);
-  if (roster && !matchesRoster(roster, text)) return roster;
+  if (roster && !matchesRoster(roster, text) && instead(roster)) return roster;
   const sorted = datedRows(ctx, text);
   if (sorted) text = sorted;
   const count = TaskEngine.itemFormat(ctx).count;

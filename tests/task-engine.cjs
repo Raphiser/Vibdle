@@ -799,3 +799,14 @@ test('주인공 둘이나 다른 이름이 붙은 직전본은 이름 추정을 
   assert.equal(result.ok,false);
   assert.match(result.reason,/주인공/);
 });
+
+test('범위의 끝 시각에 줄여 쓴 오전·오후를 이어서 대조한다', () => {
+  for (const [check, right, wrong] of [
+    ['회의 시간은 오후 2시부터 4시까지', '회의는 오후 2시부터 오후 4시까지 진행합니다.', '회의는 오후 2시부터 오후 5시까지 진행합니다.'],
+    ['회의 시간은 오후 2시부터 오후 4시까지', '회의는 오후 2시부터 4시까지 진행합니다.', '회의는 오후 3시부터 4시까지 진행합니다.'],
+    ['교육 시간은 오전 10시~12시', '교육은 오전 10시부터 오후 12시까지입니다.', '교육은 오전 10시부터 오후 1시까지입니다.'],
+  ]) {
+    assert.equal(E.evidenceTimeIssue(check, right), '', check);
+    assert.notEqual(E.evidenceTimeIssue(check, wrong), '', check);
+  }
+});

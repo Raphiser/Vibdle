@@ -57,6 +57,10 @@ async function group(name, run) {
       document.querySelector('main').replaceChildren(body);
       return { html: body.innerHTML, text: body.innerText, copy: bodyText(body), tables: [...body.querySelectorAll('table')].map(tableText) };
     }, text);
+    const attach = (name, bytes) => page.evaluate(async ([name, data]) => {
+      try { return await readAttachment(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name)); }
+      catch (e) { return { error: e.message }; }
+    }, [name, Buffer.from(bytes).toString('base64')]);
     const read = (name, bytes) => page.evaluate(async ([name, data]) => {
       try { return (await readAttachment(new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name))).text; }
       catch (e) { return '오류: ' + e.message; }
@@ -77,6 +81,32 @@ async function group(name, run) {
       const nested = await render('- 준비\n  1. 신청서\n  2. 신분증\n- [x] 확인');
       assert.equal(nested.copy.replace(/\n+/g, '\n').trim(), '- 준비\n  1. 신청서\n  2. 신분증\n- ☑ 확인');
       assert.equal(await page.evaluate(() => document.querySelector('main').innerText.includes('- 준비')), false, '화면은 그대로 둔다');
+    });
+    await group('건너뛴 번호는 지키고 1.만 반복한 목록은 이어서 센다', async () => {
+      assert.match((await render('2. 둘째\n5. 다섯째\n9. 아홉째')).copy, /2\. 둘째\s+5\. 다섯째\s+9\. 아홉째/);
+      assert.match((await render('1. 가\n1. 나\n1. 다')).copy, /1\. 가\s+2\. 나\s+3\. 다/);
+      assert.ok((await render('```일부 코드``` 뒤\n\n12. 24. 마감')).copy.includes('12. 24. 마감'));
+    });
+    await group('표 칸의 줄바꿈 태그만 줄바꿈으로 바꾼다', async () => {
+      const out = await render('| 담당 |\n|---|\n| 민지<br>준호 |\n| <b>굵게</b> |');
+      assert.match(out.html, /민지<br>준호/);
+      assert.match(out.html, /&lt;b&gt;굵게/);
+      assert.match(out.tables[0], /민지 준호/);
+    });
+    await group('본문 복사도 표 칸의 수식을 막고 서식을 함께 담는다', async () => {
+      const out = await render('## 제목\n\n| 값 |\n|---|\n| =1+1 |\n| -5% |');
+      assert.ok(out.copy.includes("'=1+1") && !out.copy.includes("'-5%"), out.copy);
+      const html = await page.evaluate(() => bodyHtml(document.querySelector('main > *')));
+      assert.match(html, /<h2>제목<\/h2>/);
+      assert.match(html, /<table[^>]*border="1"/);
+      assert.ok(html.includes("'=1+1") && !/class="table-wrap"|<script/.test(html));
+    });
+    await group('설명 요청에는 문서 제목을 붙이지 않는다', async () => {
+      const label = text => page.evaluate(prompt => documentLabel({ prompt }, null), text);
+      for (const text of ['회의가 길어지는 이유를 설명해 줘', '예산이 뭐야?', '교육 효과를 높이는 방법 알려 줘']) assert.equal(await label(text), '답변', text);
+      assert.equal(await label('회의 메모를 정리해 줘'), '회의메모');
+      assert.equal(await label('예산 합계를 계산해 줘'), '예산계산');
+      assert.equal(await label('교육 안내문 써 줘'), '교육안내');
     });
     await group('대괄호 항목과 이메일을 지우거나 두 번 적지 않는다', async () => {
       const out = await render('[장소]: 시청 도서관\n\n[담당]: 총무팀\n\n문의: help@example.com\n\n[안내](https://example.com/a)\n\nhttps://example.com');
@@ -108,6 +138,27 @@ async function group(name, run) {
       assert.equal(await read('a.xlsx', sheet(rows, { styles })), '[표]\n46380\t2026-12-24\t14:30\t2026-12-24 12:00\t20%\t12.50%\t2026-12-24\t12\t30:00\tTRUE');
       assert.match(await read('b.xlsx', sheet('<row><c s="1"><v>0</v></c></row>', { styles, book: '<workbookPr date1904="1"/>' })), /1904-01-01/);
       assert.equal(await read('c.xlsx', sheet('<row><c t="s"><v>0</v></c></row>', { shared: '<si><t>서울</t><rPh><t>ソウル</t></rPh></si>' })), '[표]\n서울');
+    });
+    await group('숨긴 행·열·시트를 세어 알리고 원하면 포함한다', async () => {
+      const rows = '<row><c r="A1"><v>1</v></c><c r="B1"><v>2</v></c></row><row hidden="1"><c r="A2"><v>3</v></c></row><row hidden="1"/>';
+      const file = await attach('a.xlsx', sheet(rows).length ? archive({
+        'xl/workbook.xml': '<workbook ' + S + ' xmlns:x="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="표" x:id="r1"/><sheet name="원본" state="hidden" x:id="r2"/></sheets></workbook>',
+        'xl/_rels/workbook.xml.rels': '<Relationships><Relationship Id="r1" Target="worksheets/s.xml"/><Relationship Id="r2" Target="worksheets/h.xml"/></Relationships>',
+        'xl/worksheets/s.xml': '<worksheet ' + S + '><cols><col min="2" max="2" hidden="1"/></cols><sheetData>' + rows + '</sheetData></worksheet>',
+        'xl/worksheets/h.xml': '<worksheet ' + S + '><sheetData><row><c><v>9</v></c></row></sheetData></worksheet>',
+      }) : '');
+      assert.equal(file.text, '[표]\n1');
+      assert.equal(file.hidden, '행 1개, 열 1개, 시트 1개');
+      assert.match(file.whole, /1\t2\n3[\s\S]*\[원본\]\n9/);
+      assert.equal((await attach('b.xlsx', sheet('<row><c><v>1</v></c></row>'))).hidden, undefined);
+    });
+    await group('암호가 걸린 문서와 너무 크게 풀리는 문서를 구분해 거절한다', async () => {
+      const locked = Buffer.concat([Buffer.from('d0cf11e0a1b11ae1', 'hex'), Buffer.alloc(600)]);
+      for (const name of ['a.docx', 'a.xlsx']) {
+        assert.match(await read(name, locked), /암호나 보안\(DRM\)이 걸린 문서/);
+        assert.match(await read(name, Buffer.from('SCDSA004 보안 문서입니다. 사내 뷰어로 여세요.')), /암호나 보안\(DRM\)이 걸렸거나/);
+      }
+      assert.match(await read('big.docx', word(p(t('가'.repeat(9 * 1024 * 1024))))), /^오류/);
     });
     await group('첨부 글자를 합쳐 읽고 다른 인코딩과 형식을 안내한다', async () => {
       assert.equal(await read('a.txt', '회의 오전 10시'.normalize('NFD')), '회의 오전 10시'.normalize('NFC'));

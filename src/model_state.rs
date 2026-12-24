@@ -18,8 +18,12 @@ use std::{
 
 const FILE: &str = "model-state-v1.json";
 const MAX_BYTES: u64 = 16 * 1024 * 1024;
-const READ_ERROR: &str =
-    "모델 기록을 읽을 수 없습니다. model-state-v1.json 파일과 권한을 확인하세요.";
+fn read_error(path: &Path) -> String {
+    format!(
+        "모델 기록을 읽을 수 없습니다. 원본 파일은 그대로 있습니다: {} · 파일을 고치거나 다른 이름으로 옮긴 뒤 다시 시도하세요.",
+        path.display()
+    )
+}
 const WRITE_ERROR: &str = "모델 기록 저장 실패 · 설정 폴더 권한과 디스크 여유 공간을 확인하세요.";
 
 pub fn profile_dir(profile: &str) -> Result<PathBuf> {
@@ -123,11 +127,11 @@ fn read_archive(path: &Path) -> Result<Archive> {
     match fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Archive::new()),
         Ok(m) if m.is_file() && m.len() <= MAX_BYTES => (),
-        _ => return Err(READ_ERROR.into()),
+        _ => return Err(read_error(path)),
     }
-    let file = File::open(path).map_err(|_| READ_ERROR)?;
+    let file = File::open(path).map_err(|_| read_error(path))?;
     serde_json::from_reader(std::io::BufReader::new(file.take(MAX_BYTES + 1)))
-        .map_err(|_| READ_ERROR.into())
+        .map_err(|_| read_error(path))
 }
 
 pub fn valid_model_id(model: &str) -> bool {
@@ -413,7 +417,18 @@ impl<'a> Dispatch<'a> {
         let unused = record.as_ref().is_ok_and(Record::unused);
         let restored = self.automatic() || !self.live_settings;
         let saved = if restored || self.cli {
-            record?.settings
+            // Damaged records only lose the per-model defaults. They must not
+            // stop a question that works without them.
+            match record {
+                Ok(record) => record.settings,
+                Err(reason) => {
+                    static NOTICE: std::sync::Once = std::sync::Once::new();
+                    NOTICE.call_once(|| {
+                        eprintln!("모델별 설정 없이 공통 설정으로 진행합니다. {reason}");
+                    });
+                    None
+                }
+            }
         } else {
             None
         };

@@ -1,17 +1,17 @@
 use super::{
-    FileConfig, Registry,
+    Registry, file_servers,
     network::{self, Endpoint},
     read_file, valid,
 };
 use crate::{
     Result,
-    mcp::{Client, Config},
+    mcp::{self, Client, Config},
     model_state,
     transport::Check,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 const FILE: &str = "extensions-v1.json";
 const MAX: u64 = 4 * 1024 * 1024;
@@ -75,6 +75,7 @@ impl Server {
         &self,
         profile: &str,
         env: &BTreeMap<String, String>,
+        patience: Duration,
         check: &Check<'_>,
     ) -> Result<Client> {
         match self {
@@ -92,10 +93,13 @@ impl Server {
                         allowed_tools: vec![],
                         env: env.clone(),
                     },
+                    patience,
                     check,
                 )
             }
-            Self::Http { endpoint } => Client::remote(endpoint.connect(profile)?, check),
+            Self::Http { endpoint } => {
+                Client::remote(endpoint.connect(profile, check)?, patience, check)
+            }
         }
     }
 }
@@ -111,13 +115,8 @@ impl Entry {
         {
             return Err("이름은 문자로 시작하고 문자, 숫자, -와 _만 사용하세요. 기존 이름과 내장 이름은 사용할 수 없습니다.".into());
         }
-        let file = root.join("mcp.json");
-        if file.exists()
-            && serde_json::from_str::<FileConfig>(&read_file(&file, 262144)?)
-                .map_err(|_| "mcp.json 형식 오류")?
-                .mcp_servers
-                .contains_key(id)
-        {
+        // An unreadable mcp.json registers nothing, so no name can clash with it.
+        if file_servers(root).is_ok_and(|servers| servers.contains_key(id)) {
             return Err("이미 파일로 등록한 서버 이름입니다.".into());
         }
         match &self.source {
@@ -145,7 +144,7 @@ impl Entry {
                         return Err("MCP 실행 경로와 인수 확인 필요".into());
                     }
                     Server::Http { endpoint } => {
-                        endpoint.connect(profile)?;
+                        endpoint.connect(profile, &|| Ok(()))?;
                     }
                     _ => {}
                 }
@@ -170,7 +169,7 @@ impl Entry {
                 {
                     return Err("입력 스키마는 type이 object이고 properties와 additionalProperties=false가 필요합니다.".into());
                 }
-                endpoint.connect(profile)?;
+                endpoint.connect(profile, &|| Ok(()))?;
             }
         }
         Ok(())
@@ -182,8 +181,30 @@ pub(crate) fn read(root: &Path) -> Result<Store> {
     if !file.try_exists().map_err(|_| "확장 설정 접근 실패")? {
         return Ok(Store::default());
     }
-    serde_json::from_str(&read_file(&file, MAX)?)
-        .map_err(|_| "extensions-v1.json 형식을 확인하세요.".into())
+    read_file(&file, MAX)
+        .and_then(|raw| {
+            serde_json::from_str(&raw).map_err(|_| "JSON 형식이 올바르지 않습니다.".into())
+        })
+        .map_err(|reason| {
+            format!(
+                "화면에서 등록한 확장 설정을 읽지 못해 제외했습니다. {reason} 원본 파일은 그대로 있습니다: {} · 파일을 고치거나 확장을 새로 등록하세요. 새로 등록해도 원본은 같은 폴더에 보관합니다.",
+                file.display()
+            )
+        })
+}
+
+// Never write over settings that could not be read.
+fn keep_damaged(root: &Path) -> Result<Store> {
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    fs::rename(
+        root.join(FILE),
+        root.join(format!("extensions-v1.damaged-{time}.json")),
+    )
+    .map_err(|_| "손상된 확장 설정을 보관하지 못해 저장하지 않았습니다.")?;
+    Ok(Store::default())
 }
 
 #[derive(Deserialize)]
@@ -223,11 +244,20 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
     let root = model_state::profile_dir(profile)?;
     let check: &Check<'_> = &|| Ok(());
     let Some(change) = change else {
-        let store = read(&root)?;
+        let (store, damaged) = match read(&root) {
+            Ok(store) => (store, None),
+            Err(message) => (Store::default(), Some(message)),
+        };
         let mut view = json!(store);
+        if let Some(message) = damaged {
+            view["settingsError"] = json!(message);
+        }
         for (id, entry) in store.entries {
             if let Source::Skill { source } = entry.source {
-                let mut detail = super::parse_import(&source)?;
+                // Show a skill that no longer parses, so it can be repaired.
+                let mut detail = super::parse_import(&source).unwrap_or_else(|error| {
+                    json!({"id":id,"description":"","manual":false,"body":source,"error":error})
+                });
                 detail.as_object_mut().unwrap().remove("source");
                 view["entries"][&id]["skill"] = detail;
             }
@@ -237,7 +267,7 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
     let revision = match &change {
         Change::Parse { source } => return super::parse_import(source),
         Change::Import { endpoint } => {
-            let conn = endpoint.connect(profile)?;
+            let conn = endpoint.connect(profile, &|| Ok(()))?;
             let raw = network::body(conn.send(conn.request(reqwest::Method::GET), check)?, 65536)?;
             let source = match serde_json::from_str::<Value>(&raw) {
                 Ok(v) => v["source"]
@@ -249,14 +279,14 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
             return super::parse_import(&source);
         }
         Change::Test { endpoint } => {
-            let conn = endpoint.connect(profile)?;
+            let conn = endpoint.connect(profile, &|| Ok(()))?;
             let res = conn
                 .probe(conn.request(reqwest::Method::HEAD), check)
                 .map_err(|_| "연결 실패")?;
             return Ok(json!({"status":res.status().as_u16()}));
         }
         Change::Discover { server } => {
-            let tools = server.connect(profile, &BTreeMap::new(), check)?.list(check)?.into_iter()
+            let tools = server.connect(profile, &BTreeMap::new(), mcp::TIMEOUT, check)?.list(check)?.into_iter()
                 .filter(|t| t["name"].as_str().is_some_and(valid) && t["inputSchema"].is_object())
                 .map(|t| {
                     json!({
@@ -285,7 +315,12 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
         .open(root.join("extensions-v1.lock"))
         .map_err(|_| err)?;
     lock.lock().map_err(|_| err)?;
-    let mut store = read(&root)?;
+    let mut store = match read(&root) {
+        Ok(store) => store,
+        // The screen showed an empty list with this problem.
+        Err(_) if revision == 0 && matches!(change, Change::Add { .. }) => keep_damaged(&root)?,
+        Err(message) => return Err(message),
+    };
     if revision != store.revision {
         return Err("다른 창에서 설정이 변경되었습니다. 새로고침하세요.".into());
     }
@@ -329,9 +364,43 @@ pub fn manage(profile: &str, change: Option<Change>) -> Result<Value> {
     Ok(json!({"revision":store.revision}))
 }
 
-pub fn has_auto(profile: &str) -> Result<bool> {
-    Ok(read(&model_state::profile_dir(profile)?)?
-        .entries
-        .values()
-        .any(|e| e.mode == Mode::Auto))
+// Whether any user extension may be chosen without being named. A file that
+// cannot be read contributes nothing here; loading it reports the problem.
+pub fn has_auto(profile: &str) -> bool {
+    model_state::profile_dir(profile).is_ok_and(|root| any_auto(&root))
+}
+fn any_auto(root: &Path) -> bool {
+    read(root).is_ok_and(|store| store.entries.values().any(|e| e.mode == Mode::Auto))
+        || file_servers(root).is_ok_and(|servers| servers.values().any(Result::is_ok))
+        || super::skill_folders(root).into_iter().any(|(_, path)| {
+            read_file(&path.join("SKILL.md"), 65536).is_ok_and(|raw| {
+                super::parse_skill(&raw.replace("\r\n", "\n")).is_ok_and(|(h, _)| !h.manual)
+            })
+        })
+}
+
+#[test]
+fn an_extension_from_any_source_keeps_the_requested_mode() {
+    let root = std::env::temp_dir().join(format!("vibdle-auto-{}", getrandom::u64().unwrap()));
+    std::fs::create_dir_all(root.join("skills/weekly")).unwrap();
+    let write = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let skill = |manual: &str| {
+        write(
+            "skills/weekly/SKILL.md",
+            &format!("---\nname: weekly\ndescription: d\n{manual}---\n본문"),
+        )
+    };
+    skill("disable-model-invocation: true\n");
+    assert!(!any_auto(&root));
+    skill("");
+    assert!(any_auto(&root));
+    skill("disable-model-invocation: true\n");
+    // Only a server that can be used counts, and a damaged file is no server.
+    write("mcp.json", "{broken");
+    write(FILE, "{broken");
+    assert!(!any_auto(&root));
+    let server = r#"{"mcpServers":{"own":{"command":"/bin/echo","allowedTools":["a"]}}}"#;
+    write("mcp.json", server);
+    assert!(any_auto(&root));
+    std::fs::remove_dir_all(root).unwrap();
 }

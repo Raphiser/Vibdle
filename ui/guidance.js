@@ -484,12 +484,15 @@ function questionSpec(ask) {
   return { title, kind: ask.kind, options, ask: true, noAuto: ask.kind === 'material' };
 }
 
+const copyFailure = '담당자에게 전달할 오류 복사';
+const retryFailed = '실패한 작업만 다시 실행';
 // Offer the step that can fix this failure first.
 function failureActions(entry) {
   const text = entry.error || entry.partialError || '';
   if (entry.responseStatus === 'cancelled') return ['다시 시도', '질문 수정'];
   const server = status?.profile === 'openrouter' ? 'API 키 바꾸기' : '연결 설정';
   const byKind = {
+    empty: ['다른 모델 선택', '다시 시도', '질문 수정'],
     auth: [server, '다시 시도', '질문 수정'],
     context: ['질문 수정', '새 대화 시작', '다른 모델 선택'],
     settings: ['연결 설정', '질문 수정'],
@@ -499,8 +502,11 @@ function failureActions(entry) {
     approval: ['다시 시도', '질문 수정'],
     plan: ['다시 시도', '질문 수정', '다른 모델 선택'],
   };
-  for (const kind of ['rate', 'busy', 'timeout', 'server']) byKind[kind] = ['다시 시도', '다른 모델 선택', '질문 수정'];
+  byKind.server = ['다시 시도', status?.profile === 'openrouter' ? '다른 모델 선택' : copyFailure, '질문 수정'];
+  for (const kind of ['rate', 'busy', 'timeout']) byKind[kind] = ['다시 시도', '다른 모델 선택', '질문 수정'];
   for (const kind of ['refused', 'dns', 'tls', 'connection']) byKind[kind] = ['연결 확인', '다시 시도', '질문 수정'];
+  if (/답변이 비어|빈 답변/.test(text)) return byKind.empty;
+  if (/HTTP 5\d\d/.test(text)) return byKind.server;
   if (byKind[entry.errorKind]) return byKind[entry.errorKind];
   // Saved by an earlier version, or raised in this window.
   if (/HTTP (?:401|403)/.test(text))
@@ -511,6 +517,9 @@ function failureActions(entry) {
   if (/입력 한도|문맥|너무 (?:길|깁)/.test(text)) return ['질문 수정', '새 대화 시작', '다른 모델 선택'];
   return ['질문 수정', '다시 시도', '연결 확인', '설정 열기'];
 }
+
+// A cut-off answer continues from its own card. Only tasks without one start over.
+const failedTasks = (entry) => (entry.tasks || []).filter((_, i) => !entry.results?.[i]?.reply?.trim());
 
 function followUp(entry, chart) {
   if (entry.kind === 'template' && attachedFiles().length)
@@ -544,6 +553,12 @@ function followUp(entry, chart) {
     return { title, kind: 'failure', options };
   }
   if (entry.kind === 'agents') {
+    if (failedTasks(entry).length)
+      return {
+        title: '일부 작업이 끝나지 않았어요',
+        kind: 'manual',
+        options: [retryFailed, '결과 모아 요약', '결과 비교하기'],
+      };
     return {
       title: '작업 결과를 이어서 활용할까요?',
       kind: 'manual',
@@ -759,6 +774,8 @@ function showChart(data) {
 }
 
 const localActions = new Set([
+  copyFailure,
+  retryFailed,
   '양식 저장',
   '도구 없이 계속',
   '파일 첨부',
@@ -856,6 +873,16 @@ async function runChoice(choice, entry, chart) {
     $('prompt').focus();
     notifyUser('입력창에 자료를 붙여 넣고 보내세요.');
     return;
+  }
+  if (label === copyFailure)
+    return copyAnswer(['비들 오류 문의', '오류 · ' + (entry.error || entry.partialError), '모델 · ' + modelLabel(entry.route?.model || entry.model),
+      '확인 시각 · ' + new Date().toLocaleString('ko-KR')].join('\n'));
+  if (label === retryFailed) {
+    if ($('prompt').value.trim() || attachedFiles().length || selectedTools().length)
+      return notifyUser('입력창과 첨부를 비운 뒤 다시 눌러 주세요. 작성한 내용은 그대로 두었어요.', true);
+    selectMode('agents');
+    promptText(failedTasks(entry).join('\n'));
+    return submitPrompt();
   }
   if (label === '도구 없이 계속' && choice.kind === 'recovery') {
     const files = attachedFiles();

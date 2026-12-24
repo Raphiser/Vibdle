@@ -825,8 +825,27 @@ fn malformed_batch_is_isolated_even_when_selected_and_source_is_preserved() {
 #[test]
 fn records_that_could_not_be_read_back_are_refused() {
     let nest = |levels: usize| (0..levels).fold(json!(1), |inner, _| json!([inner]));
-    assert!(safe_fields(&nest(MAX_DEPTH - 1)));
-    assert!(!safe_fields(&nest(MAX_DEPTH)));
+    let root = std::env::temp_dir().join(format!("vibdle-depth-{}", getrandom::u64().unwrap()));
+    fs::create_dir(&root).unwrap();
+    let path = root.join(Scope::Work.file());
+    let mut archive = Archive::default();
+    let mut save = |id: &str, extra: Value| {
+        let chat = json!({"id":id,"title":id,"entries":[
+            {"kind":"chat","prompt":"q","reply":"a","extra":extra}]});
+        let change = json!({"op":"save","version":0,"activate":true,"chat":chat});
+        let saved = archive.edit(serde_json::from_value(change).unwrap(), Scope::Work);
+        fs::write(&path, serde_json::to_vec(&archive).unwrap()).unwrap();
+        // Whatever was accepted must be readable again, with nothing left out.
+        let read = Archive::read(&path, Scope::Work).map_err(|e| e.1).unwrap();
+        assert!(read.recovery.is_none(), "{id}");
+        assert_eq!(read.chats.len(), archive.chats.len());
+        saved.map_err(|error| error.0)
+    };
+    assert!(save("normal", nest(60)).is_ok());
+    for levels in [70, 118, 121, 126, 200] {
+        assert_eq!(save(&format!("deep{levels}"), nest(levels)), Err(400));
+    }
+    fs::remove_dir_all(root).unwrap();
     assert!(!safe_fields(&json!({"a":[{"apiKey":"x"}]})));
 }
 

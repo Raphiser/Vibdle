@@ -4,7 +4,6 @@ use crate::{
     extensions::network::{self, Connection},
     transport::Check,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -14,18 +13,17 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+pub const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 20 });
+// An optional tool must not hold up every request for as long as a call may take.
+pub const START: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
+pub const SLOW: &str = "MCP 응답 시간 초과 · 자동 재시도 안 함";
 const VERSION: &str = "2025-11-25";
 const LIMIT: u64 = 1_048_576;
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Config {
     pub command: String,
-    #[serde(default)]
     pub args: Vec<String>,
     pub allowed_tools: Vec<String>,
-    #[serde(default)]
     pub env: BTreeMap<String, String>,
 }
 
@@ -36,6 +34,8 @@ struct Frame {
 pub struct Client {
     transport: Transport,
     id: u64,
+    // The longest wait for one reply.
+    patience: Duration,
 }
 enum Transport {
     Local(Local),
@@ -49,23 +49,129 @@ struct Remote {
 struct Local {
     child: Child,
     sender: mpsc::Sender<Frame>,
+    stopped: bool,
 }
 impl Local {
     // Launchers such as npx start the real server as a child. Stop the whole
     // group. The launcher is not reaped yet, so its group ID cannot be reused.
     fn stop(&mut self) {
+        self.stopped = true;
         #[cfg(unix)]
-        if let Ok(group) = i32::try_from(self.child.id()) {
-            // The group was created for this child alone.
-            unsafe { libc::kill(-group, libc::SIGKILL) };
-        }
+        groups::signal(self.child.id(), libc::SIGKILL);
         let _ = self.child.kill();
+    }
+    // Look without reaping, so the group ID stays valid until it is signalled.
+    #[cfg(unix)]
+    fn ended_within(&self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        loop {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let flags = libc::WEXITED | libc::WNOWAIT | libc::WNOHANG;
+            let result =
+                unsafe { libc::waitid(libc::P_PID, self.child.id() as _, &mut info, flags) };
+            if result != 0 || unsafe { info.si_pid() } != 0 {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    #[cfg(not(unix))]
+    fn ended_within(&mut self, wait: Duration) -> bool {
+        let deadline = Instant::now() + wait;
+        while Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
     }
 }
 impl Drop for Local {
     fn drop(&mut self) {
+        if !self.stopped {
+            // Ending the input is how a client says goodbye over stdio. Give the
+            // server a moment to save its state and close its own connections.
+            self.sender = mpsc::channel().0;
+            if !self.ended_within(Duration::from_millis(500)) {
+                #[cfg(unix)]
+                {
+                    groups::signal(self.child.id(), libc::SIGTERM);
+                    self.ended_within(Duration::from_millis(300));
+                }
+            }
+        }
         self.stop();
+        #[cfg(unix)]
+        groups::remove(self.child.id());
         let _ = self.child.wait();
+    }
+}
+
+// Tools run in their own process groups, so Ctrl+C in the terminal does not
+// reach them. Stop them when Vibdle itself is told to stop.
+#[cfg(unix)]
+mod groups {
+    use std::sync::{
+        Once,
+        atomic::{AtomicI32, Ordering},
+    };
+    static LIVE: [AtomicI32; 256] = [const { AtomicI32::new(0) }; 256];
+
+    pub fn signal(group: u32, signal: libc::c_int) {
+        if let Ok(group) = i32::try_from(group) {
+            // The group was created for this child alone.
+            unsafe { libc::kill(-group, signal) };
+        }
+    }
+    // Only async-signal-safe calls. The default action then ends Vibdle.
+    extern "C" fn finish(number: libc::c_int) {
+        for slot in &LIVE {
+            let group = slot.load(Ordering::SeqCst);
+            if group > 0 {
+                unsafe { libc::kill(-group, libc::SIGKILL) };
+            }
+        }
+        unsafe {
+            libc::signal(number, libc::SIG_DFL);
+            libc::raise(number);
+        }
+    }
+    pub fn add(group: u32) {
+        static HANDLERS: Once = Once::new();
+        HANDLERS.call_once(|| {
+            for number in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+                let handler = finish as extern "C" fn(libc::c_int);
+                unsafe {
+                    // Keep ignoring what the parent asked to ignore, as nohup does.
+                    if libc::signal(number, handler as libc::sighandler_t) == libc::SIG_IGN {
+                        libc::signal(number, libc::SIG_IGN);
+                    }
+                }
+            }
+        });
+        let Ok(group) = i32::try_from(group) else {
+            return;
+        };
+        for slot in &LIVE {
+            if slot
+                .compare_exchange(0, group, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return;
+            }
+        }
+    }
+    pub fn remove(group: u32) {
+        let Ok(group) = i32::try_from(group) else {
+            return;
+        };
+        for slot in &LIVE {
+            let _ = slot.compare_exchange(group, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
     }
 }
 
@@ -115,7 +221,7 @@ fn exchange(input: &mut impl BufRead, output: &mut impl Write, message: Value) -
 }
 
 impl Client {
-    pub fn connect(config: &Config, check: &Check<'_>) -> Result<Self> {
+    pub fn connect(config: &Config, patience: Duration, check: &Check<'_>) -> Result<Self> {
         let mut cmd = Command::new(&config.command);
         cmd.args(&config.args).env_clear();
         for key in ["PATH", "HOME", "TMPDIR", "LANG", "SystemRoot"] {
@@ -132,10 +238,16 @@ impl Client {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| "MCP 실행 파일을 확인하세요.")?;
+        #[cfg(unix)]
+        groups::add(child.id());
         let mut input = BufReader::new(child.stdout.take().unwrap());
         let mut output = child.stdin.take().unwrap();
         let (sender, receiver) = mpsc::channel::<Frame>();
-        let local = Local { child, sender };
+        let local = Local {
+            child,
+            sender,
+            stopped: false,
+        };
         thread::Builder::new()
             .spawn(move || {
                 for frame in receiver {
@@ -146,18 +258,22 @@ impl Client {
                 }
             })
             .map_err(|_| "MCP 통신 초기화 실패")?;
-        Self::initialize(Transport::Local(local), check)
+        Self::initialize(Transport::Local(local), patience, check)
     }
-    pub fn remote(connection: Connection, check: &Check<'_>) -> Result<Self> {
+    pub fn remote(connection: Connection, patience: Duration, check: &Check<'_>) -> Result<Self> {
         let remote = Remote {
             connection,
             session: None,
             version: None,
         };
-        Self::initialize(Transport::Remote(Box::new(remote)), check)
+        Self::initialize(Transport::Remote(Box::new(remote)), patience, check)
     }
-    fn initialize(transport: Transport, check: &Check<'_>) -> Result<Self> {
-        let mut client = Self { transport, id: 0 };
+    fn initialize(transport: Transport, patience: Duration, check: &Check<'_>) -> Result<Self> {
+        let mut client = Self {
+            transport,
+            id: 0,
+            patience,
+        };
         let hello = client.request(
             "initialize",
             json!({"protocolVersion":VERSION,"capabilities":{},
@@ -183,7 +299,7 @@ impl Client {
     fn transmit(&mut self, message: Value, check: &Check<'_>) -> Result<Value> {
         let local = match &mut self.transport {
             Transport::Local(local) => local,
-            Transport::Remote(remote) => return remote.exchange(message, check),
+            Transport::Remote(remote) => return remote.exchange(message, self.patience, check),
         };
         let (tx, rx) = mpsc::channel();
         local
@@ -193,14 +309,14 @@ impl Client {
                 response: tx,
             })
             .map_err(|_| "MCP 연결 종료")?;
-        let deadline = Instant::now() + TIMEOUT;
+        let deadline = Instant::now() + self.patience;
         loop {
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(reply) => return reply,
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err("MCP 연결 종료".into()),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     let result = if Instant::now() >= deadline {
-                        Err("MCP 응답 시간 초과 · 자동 재시도 안 함".to_owned())
+                        Err(SLOW.to_owned())
                     } else {
                         check()
                     };
@@ -233,6 +349,7 @@ impl Client {
         Err("MCP 목록 페이지 한도 초과".into())
     }
     pub fn call(&mut self, name: &str, args: &Value, check: &Check<'_>) -> Result<Value> {
+        self.patience = TIMEOUT;
         let reply = self.request("tools/call", json!({"name":name,"arguments":args}), check)?;
         let text = || {
             reply["content"]
@@ -280,7 +397,15 @@ impl Client {
 }
 
 impl Remote {
-    fn exchange(&mut self, message: Value, check: &Check<'_>) -> Result<Value> {
+    fn exchange(&mut self, message: Value, patience: Duration, check: &Check<'_>) -> Result<Value> {
+        let deadline = Instant::now() + patience;
+        let check: &Check<'_> = &|| {
+            check()?;
+            if Instant::now() >= deadline {
+                return Err(SLOW.into());
+            }
+            Ok(())
+        };
         let mut req = self
             .connection
             .request(reqwest::Method::POST)
@@ -311,12 +436,15 @@ impl Remote {
                 let line = lines
                     .next()
                     .ok_or("MCP 이벤트 종료")?
-                    .map_err(|_| "MCP 이벤트 읽기 실패")?;
+                    .map_err(|_| check().err().unwrap_or("MCP 이벤트 읽기 실패".into()))?;
                 if let Some(text) = line.strip_prefix("data:") {
                     data.push_str(text);
                     data.push('\n');
                 }
-                if line.is_empty() && !data.is_empty() {
+                // An event without data only announces an ID to resume from.
+                if line.is_empty() && data.trim().is_empty() {
+                    data.clear();
+                } else if line.is_empty() {
                     let msg: Value =
                         serde_json::from_str(&data).map_err(|_| "MCP 이벤트 형식 오류")?;
                     if msg.get("id") == Some(id) && msg.get("method").is_none() {
@@ -326,8 +454,8 @@ impl Remote {
                 }
             }
         } else {
-            serde_json::from_str(&network::body(response, LIMIT)?)
-                .map_err(|_| "MCP JSON 형식 오류")?
+            let raw = network::body(response, LIMIT).map_err(|e| check().err().unwrap_or(e))?;
+            serde_json::from_str(&raw).map_err(|_| "MCP JSON 형식 오류")?
         };
         if v["jsonrpc"] != "2.0"
             || v.get("id") != Some(id)
@@ -337,6 +465,26 @@ impl Remote {
             return Err("MCP 서버 응답 오류".into());
         }
         v.get("result").cloned().ok_or("MCP 결과 누락".into())
+    }
+}
+
+// Let the server free the session. The answer does not depend on it, so a slow
+// server is not waited for.
+impl Drop for Remote {
+    fn drop(&mut self) {
+        const WAIT: Duration = Duration::from_millis(500);
+        let Some(session) = self.session.take() else {
+            return;
+        };
+        let mut req = self
+            .connection
+            .request(reqwest::Method::DELETE)
+            .timeout(WAIT)
+            .header("Mcp-Session-Id", session);
+        if let Some(version) = &self.version {
+            req = req.header("MCP-Protocol-Version", version);
+        }
+        let _ = self.connection.probe(req, &|| Ok(()));
     }
 }
 
@@ -411,7 +559,7 @@ pub(crate) mod tests {
         format!(r#"echo "{{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{result}}}""#)
     }
     fn call(script_call: &str, check: &Check<'_>) -> Result<Value> {
-        let mut client = Client::connect(&script(TOOL, script_call), check)?;
+        let mut client = Client::connect(&script(TOOL, script_call), TIMEOUT, check)?;
         assert_eq!(client.list(check)?.len(), 1);
         client.call("run", &json!({}), check)
     }
@@ -440,6 +588,28 @@ pub(crate) mod tests {
             &|| Ok(()),
         );
         assert!(long.unwrap_err().contains("32 KiB"));
+    }
+
+    #[test]
+    fn a_tool_may_finish_its_own_work_before_it_ends() {
+        let file = std::env::temp_dir().join(format!("vibdle-mcp-{}", getrandom::u64().unwrap()));
+        // After the call, wait for the end of input and then save something.
+        let last = format!(
+            "{}; read a; sleep 0.2; echo saved > '{}'",
+            reply(r#"{\"structuredContent\":{}}"#),
+            file.display()
+        );
+        call(&last, &|| Ok(())).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "saved\n");
+        std::fs::remove_file(&file).unwrap();
+        // One that ignores the end of its input is still stopped.
+        let started = Instant::now();
+        let stuck = format!(
+            "{}; trap '' TERM; while :; do sleep 1; done",
+            reply(r#"{\"structuredContent\":{}}"#)
+        );
+        call(&stuck, &|| Ok(())).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
     }
 
     #[test]

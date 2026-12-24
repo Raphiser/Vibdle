@@ -2,15 +2,20 @@
 //! next step. Upstream error bodies never reach this point.
 
 pub const CONTEXT: &str = "입력이 모델의 문맥 한도를 넘었습니다. 입력이나 이전 대화를 줄이거나 더 긴 문맥을 지원하는 모델을 선택하세요.";
+pub const EMPTY: &str = "모델이 빈 답변을 보냈어요. 다른 모델을 선택하거나 다시 시도해 주세요.";
 pub const CANCELLED: &str = "사용자가 요청을 중단했습니다.";
 
 // The order matters. A tool timeout must not suggest changing the model server.
-const KINDS: [(&str, &[&str]); 17] = [
+const KINDS: [(&str, &[&str]); 19] = [
     ("cancelled", &["요청을 중단했습니다", "브라우저 연결 종료"]),
     ("changed", &["서버 연결 정보가 변경"]),
     ("settings", &["저장된 서버 설정을 읽지 못"]),
+    ("empty", &["빈 답변을 보냈"]),
     ("approval", &["승인"]),
     ("context", &["문맥 한도"]),
+    // The advice for these codes also names tools. A tool's own HTTP failure
+    // is worded differently: "HTTP 응답 오류 (404)".
+    ("request", &["HTTP 400 ·", "HTTP 404 ·", "HTTP 422 ·"]),
     (
         "tool",
         &[
@@ -40,7 +45,7 @@ const KINDS: [(&str, &[&str]); 17] = [
             "응답 수신 실패",
         ],
     ),
-    ("request", &["HTTP 400", "HTTP 404", "HTTP 422", "HTTP 3"]),
+    ("request", &["HTTP 3"]),
 ];
 
 pub fn kind(message: &str) -> &'static str {
@@ -81,6 +86,21 @@ mod tests {
                 "승인 시간 초과 또는 중단 · 도구를 실행하지 않았습니다.",
                 "approval",
             ),
+            (EMPTY, "empty"),
+            (
+                "HTTP 400 · 모델 ID, 주소와 도구 지원 여부를 확인하세요.",
+                "request",
+            ),
+            (
+                "HTTP 404 · 모델 ID, 주소와 도구 지원 여부를 확인하세요.",
+                "request",
+            ),
+            (
+                "HTTP 422 · 모델 ID, 주소와 도구 지원 여부를 확인하세요.",
+                "request",
+            ),
+            ("HTTP 응답 오류 (404)", "tool"),
+            ("모델 응답 연결이 끊어졌습니다.", "connection"),
             ("모델이 정상적으로 응답을 마치지 못했습니다.", "other"),
         ] {
             assert_eq!(kind(message), expected, "{message}");

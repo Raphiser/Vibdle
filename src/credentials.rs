@@ -27,8 +27,18 @@ pub(crate) fn open() -> Option<Box<dyn Vault>> {
     {
         // Explicitly isolated tests and shared machines can opt out of all
         // credential access, including reads of previously saved entries.
-        if crate::app_env::var("KEY_STORAGE").as_deref() == Ok("memory") {
-            return None;
+        match crate::app_env::var("KEY_STORAGE").as_deref() {
+            Ok("memory") => return None,
+            // Tests restart Vibdle with synthetic keys. Only an unoptimized
+            // build has this store. A release build stores nothing instead.
+            #[cfg(debug_assertions)]
+            Ok("test-file") => {
+                let root = std::path::PathBuf::from(crate::app_env::var_os("CONFIG_DIR")?);
+                return Some(Box::new(TestFile(root.join("test-keys.json"))));
+            }
+            #[cfg(not(debug_assertions))]
+            Ok("test-file") => return None,
+            _ => {}
         }
         #[cfg(target_os = "linux")]
         if !std::path::Path::new(platform::TOOL).is_file() {
@@ -45,6 +55,47 @@ pub(crate) fn open() -> Option<Box<dyn Vault>> {
     }
     #[cfg(not(any(target_os = "macos", windows, target_os = "linux")))]
     None
+}
+
+#[cfg(debug_assertions)]
+struct TestFile(std::path::PathBuf);
+#[cfg(debug_assertions)]
+impl TestFile {
+    fn keys(&self) -> Result<std::collections::BTreeMap<String, String>, ()> {
+        match std::fs::read(&self.0) {
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| ()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
+            Err(_) => Err(()),
+        }
+    }
+    fn edit(
+        &self,
+        change: impl FnOnce(&mut std::collections::BTreeMap<String, String>),
+    ) -> Result<(), ()> {
+        let mut keys = self.keys()?;
+        change(&mut keys);
+        let bytes = serde_json::to_vec(&keys).map_err(|_| ())?;
+        std::fs::write(&self.0, bytes).map_err(|_| ())
+    }
+}
+#[cfg(debug_assertions)]
+impl Vault for TestFile {
+    fn name(&self) -> &'static str {
+        "테스트 저장소"
+    }
+    fn read(&self, provider: Cloud) -> Result<Option<String>, ()> {
+        Ok(self.keys()?.remove(provider.env()))
+    }
+    fn save(&self, provider: Cloud, key: &str) -> Result<(), ()> {
+        self.edit(|keys| {
+            keys.insert(provider.env().into(), key.into());
+        })
+    }
+    fn delete(&self, provider: Cloud) -> Result<(), ()> {
+        self.edit(|keys| {
+            keys.remove(provider.env());
+        })
+    }
 }
 
 pub(crate) fn read(vault: &dyn Vault, provider: Cloud) -> Result<Option<String>, ()> {

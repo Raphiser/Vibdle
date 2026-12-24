@@ -30,6 +30,7 @@ mod model_state;
 mod optimization;
 mod provider;
 mod routing;
+mod terminal;
 mod tokens;
 mod transport;
 mod ui;
@@ -47,14 +48,140 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 
-// None is the end of input, such as Ctrl+D. An empty line is not.
-fn input(label: &str) -> Result<Option<String>> {
-    let _ = write!(io::stderr(), "{label}").and_then(|_| io::stderr().flush());
-    let mut line = String::new();
-    let size = io::stdin()
-        .read_line(&mut line)
-        .map_err(|_| "입력을 읽지 못했습니다. UTF-8 텍스트인지 확인하세요.")?;
-    Ok((size > 0).then(|| line.trim().to_owned()))
+use terminal::ask as input;
+
+// The address that a single local server was looked for at. A failure in the
+// terminal names it, because there is no settings screen to look at.
+static LOCAL_ADDRESS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn explain(error: String) -> String {
+    match LOCAL_ADDRESS.get() {
+        Some(address)
+            if matches!(
+                failure::kind(&error),
+                "refused" | "dns" | "tls" | "timeout" | "connection"
+            ) =>
+        {
+            format!(
+                "{error}\n연결한 주소 · {address}\n다른 서버를 쓰려면 VIBDLE_LOCAL_BASE_URL에 주소를 지정하세요. 예: http://10.0.0.5:8000/v1"
+            )
+        }
+        _ => error,
+    }
+}
+
+// Words such as "/help 저장" are a command with something extra, not a question.
+fn mistyped_command(line: &str) -> bool {
+    const NAMES: [&str; 9] = [
+        "help", "quit", "exit", "clear", "history", "resume", "continue", "diagnose", "probe",
+    ];
+    let Some(rest) = line.strip_prefix('/') else {
+        return false;
+    };
+    let name = rest.split_whitespace().next().unwrap_or_default();
+    line != "/continue"
+        && (rest.is_empty()
+            || rest.chars().all(|c| c.is_ascii_alphabetic())
+            || NAMES.contains(&name.to_ascii_lowercase().as_str()))
+}
+
+fn review_name(status: &serde_json::Value) -> &'static str {
+    match status.as_str() {
+        Some("PASS") => "확인됨",
+        Some("ISSUES") => "문제 발견",
+        _ => "보류",
+    }
+}
+fn report_progress(event: &serde_json::Value) {
+    if let Some(review) = event.get("review") {
+        // The stage was already shown when this review began.
+        let finding = review["finding"].as_str().unwrap_or_default();
+        eprintln!("검토 · {} · {finding}", review_name(&review["status"]));
+        return;
+    }
+    for warning in event["warnings"].as_array().into_iter().flatten() {
+        eprintln!("확장 안내 · {}", warning.as_str().unwrap_or_default());
+    }
+    if let Some(stage) = event["stage"].as_str() {
+        eprintln!("{stage}");
+    }
+    if let Some(index) = event["index"].as_u64() {
+        let state = match event["state"].as_str() {
+            Some("running") => "실행 중",
+            Some("done") => "완료",
+            Some("truncated") => "출력 한도에서 멈춤",
+            Some("skipped") => "건너뜀",
+            Some("queued") => "대기",
+            _ => "실패",
+        };
+        eprintln!("작업 {} · {state}", index + 1);
+    }
+}
+fn report_verdict(result: &serde_json::Value) {
+    let Some(last) = result["reviews"].as_array().and_then(|rows| rows.last()) else {
+        return;
+    };
+    let review = &last["review"];
+    let name = review_name(&review["status"]);
+    if review["status"] == "PASS" {
+        eprintln!("검토 결과: {name}");
+    } else {
+        eprintln!(
+            "검토 결과: {name} · 이유: {} · 이 답변은 확인되지 않았습니다. 원문과 대조하세요.",
+            review["finding"].as_str().unwrap_or("알 수 없음")
+        );
+    }
+}
+
+fn choose_model(provider: &Router, prefer_qwen: bool) -> Result<String> {
+    let models = provider.models()?;
+    let mut listed: Vec<_> = models
+        .iter()
+        .filter(|id| prefer_qwen && id.to_lowercase().contains("qwen"))
+        .collect();
+    if listed.is_empty() {
+        listed = models.iter().take(12).collect();
+    }
+    let show = |list: &[&String]| {
+        for (index, id) in list.iter().enumerate() {
+            eprintln!("  {}. {id}", index + 1);
+        }
+    };
+    eprintln!("모델 후보 · 번호나 모델 ID를 입력하세요. 전체 목록은 /models");
+    show(&listed);
+    let mut unlisted = String::new();
+    loop {
+        let line = match input("모델 번호 또는 ID > ") {
+            Err(error) if error == terminal::NOT_UTF8 => {
+                eprintln!("{error}");
+                continue;
+            }
+            other => other?.unwrap_or_default(),
+        };
+        if line.is_empty() || models.contains(&line) {
+            return Ok(line);
+        }
+        if line == "/models" {
+            listed = models.iter().collect();
+            show(&listed);
+            continue;
+        }
+        if let Ok(number) = line.parse::<usize>() {
+            if let Some(id) = number.checked_sub(1).and_then(|i| listed.get(i)) {
+                return Ok((*id).clone());
+            }
+            eprintln!("1부터 {}까지의 번호를 입력하세요.", listed.len());
+            continue;
+        }
+        // A provider may accept a model that its listing leaves out.
+        if line == unlisted {
+            return Ok(line);
+        }
+        eprintln!(
+            "목록에 없는 모델입니다: {line} · 철자를 확인하세요. 그대로 쓰려면 한 번 더 입력하세요."
+        );
+        unlisted = line;
+    }
 }
 
 const EDITION: &str = if cfg!(feature = "cloud") {
@@ -107,6 +234,24 @@ fn usage() -> String {
     text
 }
 
+// An explicit CLI environment overrides the saved account for this run.
+#[cfg(feature = "cloud")]
+fn known_key(
+    environment: Option<String>,
+    vault: Option<&dyn credentials::Vault>,
+    service: Cloud,
+) -> Result<Option<String>> {
+    let (None, Some(store)) = (&environment, vault) else {
+        return Ok(environment);
+    };
+    credentials::read(store, service).map_err(|()| {
+        format!(
+            "{}에서 API 키를 읽지 못했습니다. 접근 권한을 확인하세요.",
+            store.name()
+        )
+    })
+}
+
 #[cfg(feature = "cloud")]
 fn cloud_client(service: Cloud, list_only: bool) -> Result<Provider> {
     let terms = match service {
@@ -133,22 +278,10 @@ fn cloud_client(service: Cloud, list_only: bool) -> Result<Provider> {
             "모델 호출 시 질문과 대화 맥락이 외부로 전송될 수 있고 비용이 발생할 수 있습니다. 공개 자료만 사용하세요."
         );
     }
-    // An explicit CLI environment overrides the saved account for this run.
-    if let Some(key) = service.environment_key() {
+    let environment = service.environment_key();
+    let vault = environment.is_none().then(credentials::open).flatten();
+    if let Some(key) = known_key(environment, vault.as_deref(), service)? {
         return service.connect(Some(key));
-    }
-    let vault = credentials::open();
-    if let Some(store) = vault.as_deref() {
-        match credentials::read(store, service) {
-            Ok(Some(key)) => return service.connect(Some(key)),
-            Ok(None) => {}
-            Err(()) => {
-                return Err(format!(
-                    "{}에서 API 키를 읽지 못했습니다. 접근 권한을 확인하세요.",
-                    store.name()
-                ));
-            }
-        }
     }
     if !io::stdin().is_terminal() {
         return Err(format!("{}가 필요합니다.", service.env()));
@@ -226,7 +359,7 @@ fn run() -> Result<()> {
     if command == "extensions" {
         println!(
             "{}",
-            extensions::Registry::load(&profile, &|| Ok(()))?.info()
+            extensions::Registry::load(&profile, None, &|| Ok(()))?.info()
         );
         return Ok(());
     }
@@ -275,7 +408,13 @@ fn run() -> Result<()> {
             service.ok_or("지원하지 않는 서비스입니다.")?,
             command == "models",
         )?),
-        "local" => Router::local()?,
+        "local" => {
+            let router = Router::local()?;
+            if !router.pooled() {
+                let _ = LOCAL_ADDRESS.set(router.endpoint().trim_end_matches('/').to_owned());
+            }
+            router
+        }
         _ => return Err("지원하지 않는 연결입니다.".into()),
     };
     if command == "models" {
@@ -290,6 +429,12 @@ fn run() -> Result<()> {
         .zip(service)
         .and_then(|(h, service)| h.model(service));
     let model = match args.next() {
+        Some(option) if option.starts_with('-') => {
+            return Err(format!(
+                "{option} 옵션은 없습니다. 모델 ID를 바로 적으세요. 예: vibdle {command} 모델ID{}",
+                if command == "chat" { "" } else { " \"요청\"" }
+            ));
+        }
         Some(id) => id,
         #[cfg(feature = "cloud")]
         None if let Some(choice) = saved_model => {
@@ -297,35 +442,17 @@ fn run() -> Result<()> {
             choice.id.clone()
         }
         None if command == "chat" && io::stdin().is_terminal() => {
-            let models = provider.models()?;
             #[cfg(feature = "cloud")]
             let prefer_qwen = matches!(service, None | Some(Cloud::OpenRouter));
             #[cfg(not(feature = "cloud"))]
             let prefer_qwen = true;
-            if prefer_qwen {
-                eprintln!("Qwen 모델 후보 · 전체 목록은 /models");
-                for id in models
-                    .iter()
-                    .filter(|id| id.to_lowercase().contains("qwen"))
-                {
-                    eprintln!("  {id}");
-                }
-            } else {
-                eprintln!("모델 후보 · 전체 목록은 /models");
-                for id in models.iter().take(12) {
-                    eprintln!("  {id}");
-                }
-            }
-            let mut id = input("모델 ID > ")?.unwrap_or_default();
-            if id == "/models" {
-                for name in models {
-                    eprintln!("  {name}");
-                }
-                id = input("모델 ID > ")?.unwrap_or_default();
-            }
-            id
+            choose_model(&provider, prefer_qwen)?
         }
-        _ => return Err("모델 ID가 필요합니다.".into()),
+        _ => {
+            return Err(format!(
+                "모델 ID가 필요합니다. vibdle models로 목록을 확인하세요. 예: vibdle {command} 모델ID"
+            ));
+        }
     };
     if model.trim().is_empty() {
         return Err("모델 ID가 비어 있습니다.".into());
@@ -404,27 +531,25 @@ fn run() -> Result<()> {
             engine.answer(history, prompt, false, &mut |_| Ok(()))?
         } else {
             engine.run(history, prompt, mode, false, &mut |event| {
-                if let Some(review) = event.get("review") {
-                    eprintln!("{} · {}", review["status"], review["finding"]);
-                }
-                if let Some(stage) = event["stage"].as_str() {
-                    eprintln!("{stage}");
-                }
-                if let Some(index) = event["index"].as_u64() {
-                    eprintln!("[{}] {}", index + 1, event["state"]);
-                }
+                report_progress(&event);
                 Ok(())
             })?
         };
         let text = result["reply"].as_str().unwrap_or_default();
         if result["truncated"] == true {
             eprintln!(
-                "출력 토큰 한도에 도달했습니다. 대화 중에는 /continue 로 이어갈 수 있습니다."
+                "출력 토큰 한도에 도달했습니다. {}",
+                if command == "chat" {
+                    "/continue 로 이어갈 수 있습니다."
+                } else {
+                    "VIBDLE_MAX_TOKENS 값을 높이면 더 긴 답변을 받을 수 있습니다."
+                }
             );
         }
         if text.trim().is_empty() {
-            return Err("출력 토큰 한도를 높여 다시 요청하세요.".into());
+            return Err("답변을 쓰기 전에 출력 토큰 한도에 도달했습니다. VIBDLE_MAX_TOKENS 값을 높여 다시 요청하세요.".into());
         }
+        report_verdict(&result);
         Ok((
             text.to_owned(),
             assignment.route.model.clone(),
@@ -472,7 +597,7 @@ fn run() -> Result<()> {
                     Ok(text) => println!("[{}] {text}", index + 1),
                     Err(error) => {
                         failed += 1;
-                        eprintln!("[{}] {error}", index + 1);
+                        eprintln!("[{}] {}", index + 1, explain(error));
                     }
                 }
             }
@@ -501,7 +626,17 @@ fn run() -> Result<()> {
                 );
             }
             let mut history = ui::conversations::TerminalHistory::default();
-            while let Some(prompt) = input("나 > ")? {
+            loop {
+                let prompt = match input("나 > ") {
+                    Ok(Some(prompt)) => prompt,
+                    Ok(None) => break,
+                    // Scripts still stop with a failure exit code.
+                    Err(error) if archive.is_some() && error == terminal::NOT_UTF8 => {
+                        eprintln!("{error}");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 match prompt.as_str() {
                     "" => continue,
                     "/quit" | "/exit" => break,
@@ -545,11 +680,7 @@ fn run() -> Result<()> {
                     }
                     // A mistyped command must not be sent to the model. A path
                     // or a sentence that starts with a slash is still a question.
-                    cmd if cmd != "/continue"
-                        && cmd.strip_prefix('/').is_some_and(|name| {
-                            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphabetic())
-                        }) =>
-                    {
+                    cmd if mistyped_command(cmd) => {
                         eprintln!("사용할 수 없는 명령입니다: {cmd} · 모델에 보내지 않았습니다.");
                         eprintln!("{CHAT_HELP}");
                         continue;
@@ -598,7 +729,7 @@ fn run() -> Result<()> {
                         Ok(generated) => generated,
                         Err(error) if archive.is_none() => return Err(error),
                         Err(error) => {
-                            eprintln!("이어쓰기 실패 · {error}");
+                            eprintln!("이어쓰기 실패 · {}", explain(error));
                             continue;
                         }
                     };
@@ -619,7 +750,7 @@ fn run() -> Result<()> {
                         // Scripts still stop with a failure exit code.
                         Err(error) if archive.is_none() => return Err(error),
                         Err(error) => {
-                            eprintln!("답변 실패 · {error}");
+                            eprintln!("답변 실패 · {}", explain(error));
                             eprintln!(
                                 "대화는 그대로입니다. 같은 질문을 다시 보내거나 /quit로 종료하세요."
                             );
@@ -646,8 +777,70 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("Vibdle · {e}");
+            eprintln!("Vibdle · {}", explain(e));
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_question_reaches_the_model() {
+        for command in [
+            "/",
+            "/help 저장",
+            "/hepl",
+            "/quit 지금",
+            "/continue 계속",
+            "/HELP",
+            "/resume 1",
+        ] {
+            assert!(mistyped_command(command), "{command}");
+        }
+        for question in [
+            "/continue",
+            "/etc/hosts 설명",
+            "//주석",
+            "/도움",
+            "안녕",
+            "/helpful 뜻",
+        ] {
+            assert!(!mistyped_command(question), "{question}");
+        }
+    }
+
+    #[cfg(feature = "cloud")]
+    #[test]
+    fn an_environment_key_wins_over_the_saved_key() {
+        struct Saved(std::result::Result<Option<String>, ()>);
+        impl credentials::Vault for Saved {
+            fn name(&self) -> &'static str {
+                "Test"
+            }
+            fn read(&self, _: Cloud) -> std::result::Result<Option<String>, ()> {
+                self.0.clone()
+            }
+            fn save(&self, _: Cloud, _: &str) -> std::result::Result<(), ()> {
+                Err(())
+            }
+            fn delete(&self, _: Cloud) -> std::result::Result<(), ()> {
+                Err(())
+            }
+        }
+        let saved = Saved(Ok(Some("dummy-saved".into())));
+        let find = |environment: Option<&str>, vault: &Saved| {
+            known_key(environment.map(str::to_owned), Some(vault), Cloud::OpenAI)
+        };
+        assert_eq!(
+            find(Some("dummy-env"), &saved).unwrap().unwrap(),
+            "dummy-env"
+        );
+        assert_eq!(find(None, &saved).unwrap().unwrap(), "dummy-saved");
+        assert_eq!(find(None, &Saved(Ok(None))), Ok(None));
+        assert!(find(None, &Saved(Err(()))).is_err_and(|e| e.contains("읽지 못했습니다")));
+        assert_eq!(known_key(None, None, Cloud::OpenAI), Ok(None));
     }
 }

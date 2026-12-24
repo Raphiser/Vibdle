@@ -8,7 +8,7 @@ const answerTokens = {
 function keepDates(value) {
   let fence = '';
   return value.split('\n').map((line) => {
-    const mark = line.match(/^\s*(?:[-*+>]\s+)*(`{3,}|~{3,})/)?.[1];
+    const mark = line.match(/^\s*(?:[-*+>]\s+)*(`{3,}(?=[^`]*$)|~{3,})/)?.[1];
     if (mark && (!fence || (mark[0] === fence[0] && mark.length >= fence.length))) fence = fence ? '' : mark;
     return fence || mark ? line : line.replace(/^( {0,3}(?:[-*+>]\s+)*\d{1,4})\.(?=\s*\d{1,2}\.(?:\s|$))/, '$1\\.');
   }).join('\n');
@@ -21,7 +21,20 @@ function answerBody(value) {
   try {
     const renderer = new marked.Renderer();
     renderer.checkbox = ({ checked }) => (checked ? '☑ ' : '☐ ');
-    renderer.html = ({ text }) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    // Models write <br> for a line break inside a table cell. Other tags stay text.
+    renderer.html = ({ text }) => /^<br\s*\/?>$/i.test(text.trim()) ? '<br>'
+      : text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
+    // Keep numbers that skip ahead, such as "2." then "5.". A list written as
+    // "1. 1. 1." still counts up.
+    renderer.list = function (list) {
+      const numbers = list.ordered ? list.items.map((item) => Number(/^\s*(\d{1,9})[.)]/.exec(item.raw)?.[1] ?? NaN)) : [];
+      const skips = numbers.length > 1 && numbers.every((n, i) => !i || n > numbers[i - 1]) &&
+        numbers.some((n, i) => i && n !== numbers[i - 1] + 1);
+      const tag = list.ordered ? 'ol' : 'ul';
+      const start = list.ordered && list.start !== 1 && list.start !== '' ? ' start="' + Number(list.start) + '"' : '';
+      return '<' + tag + start + '>\n' + list.items.map((item, i) =>
+        skips ? this.listitem(item).replace('<li>', '<li value="' + numbers[i] + '">') : this.listitem(item)).join('') + '</' + tag + '>\n';
+    };
     renderer.image = ({ text }) => renderer.html({ text });
     renderer.link = ({ text, href }) =>
       renderer.html({ text: [text, 'mailto:' + text, 'http://' + text].includes(href) ? text : text + ' (' + href + ')' });
@@ -59,7 +72,7 @@ function answerBody(value) {
           'tr',
           'td',
         ],
-        ALLOWED_ATTR: ['start'],
+        ALLOWED_ATTR: ['start', 'value'],
         ALLOW_DATA_ATTR: false,
         ALLOW_ARIA_ATTR: false,
       })
@@ -87,9 +100,14 @@ function downloadText(name, text, type = 'text/plain', generated = false) {
   notifyUser(name + ' 다운로드를 요청했어요.' + (generated ? ' 생성형 AI가 작성한 내용은 사용 전에 확인하세요.' : ''));
 }
 
-async function copyAnswer(text) {
+async function copyAnswer(text, html) {
   try {
-    await navigator.clipboard.writeText(text);
+    if (html && window.ClipboardItem)
+      await navigator.clipboard.write([new ClipboardItem({
+        'text/plain': new Blob([text], { type: 'text/plain' }),
+        'text/html': new Blob([html], { type: 'text/html' }),
+      })]);
+    else await navigator.clipboard.writeText(text);
     notifyUser('복사했어요.');
   } catch {
     const field = element('textarea', undefined, 'preview-text');
@@ -109,22 +127,42 @@ function bodyText(body) {
     let depth = 0;
     for (let up = list.parentElement; up && up !== copy; up = up.parentElement) if (/^[OU]L$/.test(up.tagName)) depth++;
     const mark = element('span', '  '.repeat(depth) +
-      (list.tagName === 'OL' ? list.start + Array.from(list.children).indexOf(item) + '. ' : '- '));
+      (list.tagName === 'OL' ? (item.hasAttribute('value') ? item.value : list.start + Array.from(list.children).indexOf(item)) + '. ' : '- '));
     mark.style.whiteSpace = 'pre';
     const first = item.firstChild;
     (first?.tagName === 'P' ? first : item).prepend(mark);
   }
+  for (const cell of copy.querySelectorAll('td,th')) guardCell(cell);
   document.body.append(copy);
   const text = copy.innerText;
   copy.remove();
   return text;
 }
 
+// A spreadsheet runs a pasted cell that starts like a formula.
+const startsFormula = (value) => /^[=+@-]/.test(value) && !/^[+-](?:[₩$€¥]?\d[\d,.]*\s?[%\p{L}°℃]*)?$/u.test(value);
+function guardCell(cell) {
+  if (startsFormula(cell.textContent.trim())) cell.prepend("'");
+}
+
+// Word and Hangul keep headings, tables and bold text from this copy.
+function bodyHtml(body) {
+  const copy = body.cloneNode(true);
+  for (const cell of copy.querySelectorAll('td,th')) guardCell(cell);
+  for (const wrap of copy.querySelectorAll('.table-wrap')) wrap.replaceWith(...wrap.childNodes);
+  for (const table of copy.querySelectorAll('table')) {
+    table.setAttribute('border', '1');
+    table.setAttribute('cellspacing', '0');
+    table.setAttribute('cellpadding', '4');
+  }
+  return copy.innerHTML;
+}
+
 function tableText(table) {
   return Array.from(table.rows, (row) =>
     Array.from(row.cells, (cell) => {
       const value = cell.innerText.replace(/[\r\n\t]/g, ' ').trim();
-      return /^[=+@-]/.test(value) && !/^[+-](?:[₩$€¥]?\d[\d,.]*\s?[%\p{L}°℃]*)?$/u.test(value) ? "'" + value : value;
+      return startsFormula(value) ? "'" + value : value;
     }).join('\t')
   ).join('\n');
 }
@@ -134,7 +172,7 @@ function copyActions(actions, body, question = false) {
     actions.append(
       localButton(
         '본문 복사',
-        () => copyAnswer(bodyText(body)),
+        () => copyAnswer(bodyText(body), bodyHtml(body)),
         'Copy'
       )
     );
@@ -147,7 +185,7 @@ function copyActions(actions, body, question = false) {
 // controls and a full unreviewed draft for new tasks. Edits can be partial.
 function renderChoicePreview(container, reply, entry) {
   const material = entry && !entry.continuesTask && !entry.guided && !entry.decision && draftMaterial(entry);
-  const issue = material && Grounding.issue(material, reply);
+  const issue = material && Grounding.error(material, reply);
   const body = answerBody(reply);
   const actions = element('div', undefined, 'answer-actions');
   copyActions(actions, body);
@@ -178,13 +216,17 @@ function renderChoicePreview(container, reply, entry) {
 function documentLabel(entry) {
   const task = entry.task;
   const topic = task?.goal || entry.prompt || '';
-  const title = /생산.*실적/.test(topic)
+  // One word such as "meeting" says what a text is about, not what it is.
+  const explains = /(?:이유|원인|방법|장단점|차이|뜻|의미|개념|효과)[을를이가은는]?\s*(?:\S+\s*){0,3}(?:설명|알려|정리|요약|소개|비교|분석)|설명해|뭐야|무엇|어떻게|왜\s/.test(topic.split('\n')[0]);
+  const title = explains
+    ? '답변'
+    : /생산.*실적/.test(topic)
     ? '생산실적'
-    : /교육/.test(topic)
+    : /교육.*(?:안내|공지|참석|일정)/.test(topic)
       ? '교육안내'
-      : /회의|회의록/.test(topic)
+      : /회의록|회의.*(?:메모|내용|결과|정리|요약|기록|안건)/.test(topic)
         ? '회의메모'
-        : /예산|비용/.test(topic)
+        : /(?:예산|비용).*(?:계산|합계|총액|산출|얼마|표)/.test(topic)
           ? '예산계산'
           : /공지|안내/.test(topic)
             ? '공지'
@@ -270,7 +312,7 @@ function answerActions(container, entry, item, body) {
     'Download'
   );
   save.title = (reviewing ? '처음 요청과 대조하고 필요한 부분을 보완한 뒤 저장해요. ' : '') +
-    '마크다운 파일(.md)로 저장해요. Word나 한글에는 본문 복사로 붙여 넣으세요.';
+    '마크다운 파일(.md)로 저장해요. Word나 한글에는 본문 복사로 붙여 넣으세요. 표와 제목 서식도 함께 복사돼요.';
   actions.prepend(save);
   if (canReview(entry, item)) save.classList.add('finish-primary');
   const more = element('details', undefined, 'answer-more');
@@ -310,7 +352,7 @@ function answerActions(container, entry, item, body) {
   extras.append(revise);
   if (entry.kind !== 'agents' && entry.kind !== 'template')
     extras.append(localButton('다시 생성', () => regenerate(entry), 'RefreshCw'));
-  actions.append(more);
+  actions.append(more, element('span', '저장 형식 · 마크다운(.md)', 'save-format'));
   container.append(actions);
 }
 

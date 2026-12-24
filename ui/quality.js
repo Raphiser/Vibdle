@@ -20,8 +20,10 @@ const qualityEnabled = () => (readCookie(qualityKey()) ?? getStorage('localStora
 
 // Bump when the local checks, interpretation of citations or rules change.
 // A document's revision and the rules used to review it are independent.
-const reviewRuleVersion = 35;
+const reviewRuleVersion = 36;
 const reviewRequestLimit = 3;
+// Longer than the server ever waits for one review (150 seconds).
+const reviewTimeLimit = 155000;
 const reviewedVersion = (entry) => entry.artifact?.number ?? entry.documentVersion ?? 1;
 function staleReview(entry) {
   const result = entry?.finalCheck;
@@ -200,7 +202,9 @@ function qualityStatus(container, entry) {
   if (material) {
     const doc = currentDocument(entry);
     const issue =
-      Grounding.issue(material, doc) || detailIssue(material, doc) || TaskEngine.sentenceLimitIssue(material, doc);
+      Grounding.error(material, doc) || detailIssue(material, doc) || TaskEngine.sentenceLimitIssue(material, doc) ||
+      // The list of new values below the answer already names these.
+      Grounding.doubts(material, doc).find(s => !entry.addedDetails?.some(value => s.includes(value)));
     if (issue) {
       const warn = element('div', undefined, 'source-notice language-warning');
       warn.append(element('strong', '원문과 대조해 주세요'), element('div', issue));
@@ -282,6 +286,14 @@ function qualityStatus(container, entry) {
   if (result.ok) {
     p.append(element('strong', result.original ? '보완 후 재검토 완료' : '검토 완료'));
     p.append(element('span', ' · ' + modelLabel(result.model)));
+    // The saved file differs from the answer the user read.
+    if (result.original) p.append(element('p', '검토에서 고칠 부분이 있어 본문을 바꿨어요. 저장한 문서는 바뀐 본문이에요.'));
+    if (result.doubts?.length) {
+      const note = element('div', undefined, 'review-doubts');
+      note.append(element('p', '저장은 할 수 있지만 직접 확인해 주세요.'));
+      for (const doubt of result.doubts) note.append(element('div', doubt, 'token-usage'));
+      p.append(note);
+    }
   } else {
     const doc = currentDocument(entry);
     const rows = entry.task && !result.candidate ? Office.assignments(entry.task, doc) : [];
@@ -2059,6 +2071,8 @@ function detailIssue({ goal, edits = [], choices = [], source = '', rules = [] }
   for (const [, noun] of requests.matchAll(
     /(?:^|[\s,])([가-힣]{2,20})[은는을를]\s*(?:다루지|언급하지|쓰지)\s*(?:마|말)/g
   )) {
+    // "어려운 용어는 쓰지 말고" restricts wording. The noun is not a topic.
+    if (/^(?:용어|말|말투|표현|단어|문장|문구|존댓말|반말|사투리|줄임말|약어|은어|외래어|한자|이모지|이모티콘|기호)$/.test(noun)) continue;
     if (body.includes(noun) && !edits.some((e) => e.includes(noun) && /다시|추가|포함/.test(e)))
       return '요청에서 제외한 주제를 지우세요. ' + noun;
   }
@@ -2332,10 +2346,32 @@ function damageStated(draft) {
 // Wording varies too much for these checks to reject a document alone. They
 // tell the reviewer what to verify, and its verdict decides.
 function reviewDoubt(context, draft) {
+  return reviewDoubts(context, draft).join(' ');
+}
+function reviewDoubts(context, draft) {
   const {goal, edits = [], choices = [], source} = context, doubts = [];
   const setting = recurringDoubt(context, draft);
   if (setting) doubts.push(setting);
-  const request = [goal, ...edits].join('\n');
+  doubts.push(...Grounding.doubts(context, draft));
+  const request = [goal, ...edits].join('\n'), facts = request + '\n' + (source || '');
+  const instructions = [request, ...choices].join('\n');
+  if (/(?:확정|확인|정해지).{0,18}(?:대로|되면).{0,18}(?:드리|하)겠습니다/.test(draft) &&
+      !/약속|추후\s*(?:안내|공지)|(?:드리|하)겠습니다|확정되면/.test(facts) && !doubts.some(s => /약속/.test(s)))
+    doubts.push('원문에 없는 후속 조치 약속이 있어요. 실제로 할 일인지 확인해 주세요.');
+  if (!doubts.some(s => /시각/.test(s)) && guessedHalf(facts, draft))
+    doubts.push('원문에는 오전·오후 표시가 없어요. 본문에 적은 오전·오후가 맞는지 확인해 주세요.');
+  if (/[가-힣]/.test(instructions) && !/영어|영문|번역|English|코드|프로그램|혼용/.test(instructions)) {
+    const word = [...draft.replace(/`[^`\n]*`/g, '').matchAll(/안내|공지|메일|편지|초대|문자|보고/.test(request)
+      ? /[가-힣]([a-z]{4,})|(?<![A-Za-z])([a-z]{4,})(?=합|하|한|해|했|되|된|됩|됐)/g : /[가-힣]([a-z]{4,})/g)]
+      .map(m => m[1] || m[2]).find(w => !facts.toLowerCase().includes(w));
+    if (word) doubts.push('한글에 붙은 영어 단어 “' + word + '”가 필요한 말인지 확인해 주세요.');
+  }
+  const { combined, decision } = reviewRequirements({ ...context, edits, choices, requests: context.requests || [] });
+  if (decision && /확인\s*후\s*(?:개선|조치)|원인\s*확인\s*$/m.test(draft) &&
+      !/대조|분류|비교해|비교하|비교한|기록을|이력과|일지|확인되면|경우에는/.test(draft))
+    doubts.push('후속 조치에 대조할 기록과 점검 방법, 결과에 따른 조치가 있는지 확인해 주세요.');
+  if (combined && /(?:준비물|물품|도구|장비)(?:이|가)\s*[^.!?\n]{0,30}(?:참고|확인)해\s*주/.test(draft))
+    doubts.push('물품이 행동하는 것처럼 읽히는 문장이 있는지 확인해 주세요.');
   if (/대화|대본|문답/.test(request) && /(?:직원|상담원|담당자)[이가은는]/.test(request) && /파손/.test(request) &&
       /문제(?:가|로|를|에)|불편(?:이|을|에)/.test(draft) && !/파손.{0,12}(?:언급하지|빼|제외|대신)/.test(request) && !damageStated(draft))
     doubts.push('고객의 말에 구체적인 파손 사실이 있는지 확인하세요. 없으면 파손 상태를 밝히도록 보완하세요.');
@@ -2344,7 +2380,15 @@ function reviewDoubt(context, draft) {
     const count = Number(scenes[1]) || '한 두 세 네 다섯 여섯 일곱 여덟 아홉 열'.split(' ').indexOf(scenes[1]) + 1;
     doubts.push('서로 다른 ' + count + '개 장면이 모두 있는지 직접 세어 확인하세요.');
   }
-  return doubts.join(' ');
+  return doubts;
+}
+// Adding 오전 or 오후 to a time the source leaves open is a choice.
+function guessedHalf(facts, draft) {
+  if (/오전|오후|저녁|새벽|아침|밤|낮|정오|자정|\d+:\d+|(?:1[3-9]|2[0-3])\s*시|\d\s*[ap]\.?m\b/i.test(facts)) return false;
+  const times = draft.replace(/\b(\d{1,2})(?::\d{2})?\s*([ap])\.?m\.?(?![a-z])/gi, (_, hour, suffix) =>
+    (/p/i.test(suffix) ? '오후' : '오전') + hour + '시');
+  return [...times.matchAll(/(?:오전|오후)\s*(\d{1,2})\s*시(?!간)/g)].some(([, hour]) =>
+    new RegExp('(?:^|[^0-9])' + hour + '\\s*시(?!간)').test(facts));
 }
 function recurringDoubt({goal, edits = [], choices = [], source}, draft) {
   if (source || !wantsStory(goal)) return;
@@ -2488,9 +2532,16 @@ function composed(context) {
   }
   return Object.keys(changed).length ? Object.create(context, changed) : context;
 }
+function tableToRead(request) {
+  const kind = '(?:계량표|비교표|작업표|근무표|순서표|표)';
+  return new RegExp('첨부(?:한|된|의)?\\s*[^.\\n]{0,10}' + kind + '|' + kind + '(?:를|을)?\\s*(?:보고|참고|바탕|기준|토대|읽고)|' + kind + '(?:에서|에\\s*(?:있|나온|적힌|따라)|의\\s)').test(request) &&
+    !new RegExp(kind + '(?:를|을|로|도)?\\s*(?:새로\\s*|다시\\s*)?(?:만들|작성|써|짜|정리해|그려|바꿔|뽑아|채워|완성)').test(request);
+}
 function reviewIssue(context, draft) {
   context = composed(context);
   draft = draft.normalize('NFC');
+  // A model stuck on one character makes every later comparison slow.
+  if (/[^\S\n]{2000}|(?:\n[^\S\n]*){2000}|\d{2000}|([-=_~.])\1{1999}/.test(draft)) return '공백이나 숫자, 기호가 지나치게 길게 이어져요. 반복된 부분을 지워 주세요.';
   if (context.missingStory) return '이름을 바꿀 이야기 원문이 없어요. 먼저 이야기를 작성하거나 원문을 제공해 주세요.';
   if (context.preservedBody === null)
     return '직전 이야기에서 주인공을 하나로 특정할 수 없어요. 바꿀 이름과 새 이름을 모두 알려 주세요.';
@@ -2553,7 +2604,9 @@ function reviewIssue(context, draft) {
   )
     return '모델의 거절 메시지가 돌아와 요청한 본문이 없어요.';
   if (
-    // "근무표 변경 안내 문자" is a message about a table, not a table.
+    // "근무표 변경 안내 문자" is a message about a table, not a table. A table
+    // to read ("첨부한 근무표를 보고") is not one to write either.
+    !tableToRead(request) &&
     /계량표|비교표|작업표|근무표|순서표/.test(context.goal) && !Grounding.wholeDocument(context.goal) &&
     !/대신|없이|말고|제외|문장으로|목록으로|표가\s*아닌/.test(request) &&
     !tableEvidence(draft) &&
@@ -2648,7 +2701,7 @@ function reviewIssue(context, draft) {
   const mismatch =
     TaskEngine.listHeadingIssue(context, draft) ||
     TaskEngine.timeIssue(context, draft) ||
-    Grounding.issue(context, draft) ||
+    Grounding.error(context, draft) ||
     shortCopyIssue(context, draft) ||
     detailIssue(context, draft) ||
     selectedEditIssue(context, draft) ||
@@ -2662,7 +2715,9 @@ function reviewIssue(context, draft) {
     Office.intervalIssue(context, draft) ||
     Office.comparisons(draft, context.source).find((r) => r.issue)?.issue;
   if (mismatch) return mismatch;
-  if (/^[^\S\n]*(?:L|R|layout)\d+\s*[:|]/m.test(draft) && !/^[^\S\n]*(?:L|R|layout)\d+\s*[:|]/m.test(context.goal))
+  // "L1" may also be the user's own production line.
+  const material = [request, context.source || ''].join('\n');
+  if ([...draft.matchAll(/^[^\S\n]*((?:L|R|layout)\d+)\s*[:|]/gm)].some(m => !new RegExp('(?<![A-Za-z0-9])' + m[1] + '(?!\\d)').test(material)))
     return '검토 행 ID를 본문에서 빼세요.';
   const timing = scriptTiming(context, draft);
   if (
@@ -2679,7 +2734,7 @@ function reviewIssue(context, draft) {
       '초까지 연속된 0:00–0:05 형식의 시각을 각 구간 앞에 직접 기입하세요. 실제 녹음 시간 대신 예상 길이로 배분하세요.'
     );
   if (timing?.invalid) return '시간 구간을 점검하고 마지막 종료 시점을 ' + timing.seconds + '초로 맞추세요.';
-  const { scope: instructions, combined, decision } = reviewRequirements(context);
+  const { scope: instructions, combined } = reviewRequirements(context);
   const tables = draft.match(/(?:^|\n)(?:[ \t]*\|[^\n]+\|[ \t]*(?:\n|$)){3,}/g) || [];
   if (!/반복|똑같|복제/.test(instructions) && new Set(tables.map((t) => t.replace(/\s/g, ''))).size < tables.length)
     return '같은 표를 중복하지 말고 한 번만 적으세요.';
@@ -2696,24 +2751,17 @@ function reviewIssue(context, draft) {
     if (!hasItems || !hasMessage) return '단독으로 공유할 안내 본문을 먼저 쓰고 체크리스트를 별도 항목으로 붙이세요.';
     const message = lines.filter((line) => !list.test(line)).join(' ');
     if (
-      /(?:준비물|물품|도구|장비)(?:이|가)\s*[^.!?\n]{0,30}(?:참고|확인)해\s*주/.test(message) ||
       (/(?:각자|개별)[^.!?\n]{0,32}(?:준비|챙|지참|가져)/.test(instructions) &&
         !/(?:각자|개별|한\s*분씩|개인별|개인\s*준비|각\s*참가자)/.test(message))
     )
       return '안내 본문에 참가자가 직접 준비할 물품을 밝혀 주세요. 물품이 행동하는 문장은 피하고 참가자에게 자연스럽게 부탁하세요. 체크리스트는 별도로 유지하세요.';
   }
-  if (
-    decision &&
-    /확인\s*후\s*(?:개선|조치)|원인\s*확인\s*$/m.test(draft) &&
-    !/대조|분류|비교해|비교하|비교한|기록을|이력과|일지|확인되면|경우에는/.test(draft)
-  )
-    return '수치 반복이나 확인 후 개선으로 끝내지 말고 대조할 기록과 점검 방법, 결과에 따른 조치를 적어 주세요.';
   const kinds = [context.goal, ...context.choices, ...context.requests]
     .map((t) => writingIntent(t).format)
     .filter(Boolean);
   if (
     kinds.at(-1) === 'mail' &&
-    !/조정 내역|수정 사항|수정 내역|변경 내역/.test(instructions) &&
+    !/조정 내역|수정|변경|개정|개편|교정/.test(instructions) &&
     /(?:^|\n)\s*(?:[#*>-]+\s*)?(?:조정 내역|수정 사항|수정 내역|편집 메모|작성 후기)\s*\**\s*(?:[:：]|\n)/m.test(draft)
   )
     return '메일 뒤에 붙은 편집 설명을 제거하고 요청한 본문과 제목만 남기세요.';
@@ -2765,6 +2813,8 @@ function reviewIssue(context, draft) {
     !context.edits?.some((s) => /(?:두|세|네|[2-9])\s*(?:문장|줄)/.test(s)) &&
     /(?:한|1)\s*문장(?:만|으로|짜리)/.test(TaskEngine.lengthScopes(explicit).global) &&
     !/각각|한 문장씩|설명도|해설도|여러 문장/.test(explicit) &&
+    // One sentence can be the first of several requested parts.
+    !/문장(?:으로|짜리)?\s*[가-힣]{0,8}\s*(?:하고|하며|한\s*(?:뒤|다음|후)|쓰고|적고|와|과)[,\s]+[^.!?\n]{0,24}(?:표|목록|세부|상세|본문|이유|설명|항목|체크리스트|예시|번역|일정|할\s*일)/.test(explicit) &&
     (draft
       .trim()
       .split(/\n+/)
@@ -2802,32 +2852,27 @@ function reviewIssue(context, draft) {
     (draft.match(/[가-힣]/g) || []).length * 3 < (draft.match(/[a-z]/gi) || []).length
   )
     return '요청에서 지정하지 않은 영어 본문을 원래 요청의 언어로 작성하세요.';
-  if (
-    /[가-힣]/.test(instructions) &&
-    !/영어|영문|번역|English|코드|프로그램|혼용/.test(instructions) &&
-    [...draft.matchAll(/[가-힣]([a-z]{4,})|(?<![A-Za-z])([a-z]{4,})[가-힣]/g)]
-      .some((m) => !sources.toLowerCase().includes(m[1] || m[2]))
-  )
-    return '한글에 붙은 불필요한 영어 단어를 자연스러운 한국어로 고쳐 주세요.';
-  if (
-    /(?:확정|확인|정해지).{0,18}(?:대로|되면).{0,18}(?:드리|하)겠습니다/.test(draft) &&
-    !/약속|추후\s*(?:안내|공지)|(?:드리|하)겠습니다|확정되면/.test(sources)
-  )
-    return '사용자가 하지 않은 향후 조치 약속은 삭제하세요. 모르는 사항은 미정으로만 남기세요.';
-  if (!/오전|오후|저녁|새벽|아침|밤|낮|정오|자정|\d+:\d+|(?:1[3-9]|2[0-3])\s*시|\d\s*[ap]\.?m\b/i.test(sources)) {
-    const times = draft.replace(/\b(\d{1,2})(?::\d{2})?\s*([ap])\.?m\.?(?![a-z])/gi, (_, hour, suffix) =>
-      (/p/i.test(suffix) ? '오후' : '오전') + hour + '시'
-    );
-    for (const match of times.matchAll(/(?:오전|오후)\s*(\d{1,2})\s*시(?!간)/g)) {
-      if (new RegExp('(?:^|[^0-9])' + match[1] + '\\s*시(?!간)').test(sources))
-        return '원문에서 오전·오후를 알 수 없는 시각은 제공된 표기 그대로 사용하세요.';
-    }
-  }
+  // Nothing correct runs an English word straight on from an object particle.
+  const stray = draft.replace(/`[^`\n]*`/g, '').match(/[가-힣][을를]([a-z]{4,})/)?.[1];
+  if (stray && /[가-힣]/.test(sources) && !/영어|영문|번역|English|코드|프로그램|혼용/.test(sources) && !sources.toLowerCase().includes(stray))
+    return '조사 뒤에 붙은 영어 단어 “' + stray + '”를 빼거나 자연스러운 한국어로 고쳐 주세요.';
+  // When the request itself reports two times and asks which is right, a
+  // half of the day attributed to either source is a false quotation.
+  if (/문의/.test(request) && (context.goal.match(/에는\s*\d{1,2}시(?!간)/g) || []).length > 1 && guessedHalf(sources, draft))
+    return '원문에서 오전·오후를 알 수 없는 시각은 제공된 표기 그대로 사용하세요.';
   // A phone number is the same with or without separators.
   const digits = sources.replace(/(?<=\d)[-. )]+(?=\d)/g, '');
   const contacts = draft.match(/\b0\d{1,2}[- ]\d{3,4}[- ]\d{4}\b|[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi) || [];
-  if (contacts.some((c) => !sources.includes(c) && (c.includes('@') || !digits.includes(c.replace(/\D/g, ''))))) return '근거 자료에 없는 연락처를 제거하세요.';
-  if (/^[^\S\n]*(?:통과|보완|확인|PASS|FIX|CHECK)\s*$/im.test(draft)) return '본문에 판정 문구를 섞지 마세요.';
+  // Reserved domains and requested samples cannot reach a real person.
+  if (!/가상|예시|예제|견본|양식|템플릿|정규식|형식\s*설명/.test(request) &&
+      contacts.some((c) => !/@(?:[\w-]+\.)*example\.(?:com|net|org)$|\.(?:test|example|invalid)$/i.test(c) &&
+        !sources.includes(c) && (c.includes('@') || !digits.includes(c.replace(/\D/g, ''))))) return '근거 자료에 없는 연락처를 제거하세요.';
+  // A bare verdict opens or closes the document. Inside it, "통과" can be the
+  // result of an inspection.
+  const verdict = /^[^\S\n]*(?:통과|보완|확인|PASS|FIX|CHECK)[^\S\n]*$/i;
+  const written = draft.trim().split(/\r?\n/);
+  if ((verdict.test(written[0]) || (written.length > 1 && verdict.test(written.at(-1)))) &&
+      !/통과|합격|판정|점검|검사|심사|PASS/i.test(sources)) return '본문에 판정 문구를 섞지 마세요.';
   return '';
 }
 
@@ -3119,6 +3164,14 @@ function saveDocument(entry, beforeReview = false) {
   downloadText(name, text, 'text/markdown', Turns.hasGeneratedReply(entry));
 }
 
+// Closing the connection alone can leave the model working on an answer nobody
+// is waiting for. Tell the app to drop that request too.
+function expireReview(op) {
+  op.expired = true;
+  if (op.id) void request('cancel', JSON.stringify({ id: op.id })).catch(() => {});
+  op.controller.abort();
+}
+
 async function saveFinal(entry, item, choice, recheck = false) {
   const download = () => !choice && saveDocument(item);
   if (!canReview(entry, item)) return download();
@@ -3163,10 +3216,14 @@ async function saveFinal(entry, item, choice, recheck = false) {
     entry.task.decisions.push({ label: choice.label, op: 'check' });
     context.choices.push(choice.label);
   }
-  const deadline = setTimeout(() => {
-    op.expired = true;
-    op.controller.abort();
-  }, 155000);
+  // The time limit covers one request, not the whole review. A model that
+  // needs two minutes to review also needs them to check its revision.
+  let deadline;
+  const allowTime = () => {
+    clearTimeout(deadline);
+    deadline = setTimeout(() => expireReview(op), reviewTimeLimit);
+  };
+  allowTime();
   try {
     const result = await evaluateReview(context, original, {
       task: entry.task,
@@ -3177,6 +3234,7 @@ async function saveFinal(entry, item, choice, recheck = false) {
         op.stage = purpose === 'quality'
           ? '처음 요청과 선택한 내용을 확인하고 있어요' : '보완한 결과를 다시 확인하고 있어요';
         renderControls();
+        allowTime();
         return reviewText(op, prompt, purpose);
       },
     });
@@ -3196,6 +3254,7 @@ async function saveFinal(entry, item, choice, recheck = false) {
       return;
     }
     acceptReviewedDocument(chat, entry, context, original, result, op.target);
+    if (result.draft !== original) notifyUser('검토에서 본문을 고쳤어요. 바뀐 본문을 확인해 주세요.');
   } finally {
     clearTimeout(deadline);
     endReview(op);
@@ -3206,7 +3265,7 @@ async function saveFinal(entry, item, choice, recheck = false) {
 // Only a successful verdict for the still-current document reaches here.
 // Downloading is a separate user action and does not determine the verdict.
 function acceptReviewedDocument(chat, entry, context, original, result, model) {
-  const { draft, evidence, references } = result;
+  const { draft, evidence, references, doubts } = result;
   if (entry.task) {
     if (Array.isArray(context.criteria) && context.criteria !== entry.criteria) {
       if (entry.finalCheck) entry.finalCheck = { ...entry.finalCheck, criteria: entry.criteria };
@@ -3228,7 +3287,8 @@ function acceptReviewedDocument(chat, entry, context, original, result, model) {
     delete entry.previousChoices;
     entry.addedDetails = checkAddedDetails(draft, [context.goal, ...context.edits, context.source].join('\n'), []);
   }
-  recordReview(entry, { ok: true, model, evidence, references, original: draft !== original ? original : undefined });
+  recordReview(entry, { ok: true, model, evidence, references, original: draft !== original ? original : undefined,
+    doubts: doubts?.length ? doubts : undefined });
 }
 
 // Run against a snapshot without changing UI state, document versions or
@@ -3243,10 +3303,19 @@ async function evaluateReview(input, original, { task, simpleWriting, local, req
   Object.defineProperty(context, 'titleBefore', { value: input.titleBefore, enumerable: false });
   const limit = '최대 ' + reviewRequestLimit + '회 요청 안에 필요한 독립 검토를 마칠 수 없어요.';
   let remaining = reviewRequestLimit;
-  const ask = (prompt, purpose) => {
+  // The server first allows the time it expects a request to need, and more
+  // after a miss. One slow answer should not discard the whole review.
+  let retried = false;
+  const ask = async (prompt, purpose) => {
     if (!remaining) throw Error(limit);
     remaining--;
-    return request(prompt, purpose);
+    try {
+      return await request(prompt, purpose);
+    } catch (error) {
+      if (retried || !remaining || (error?.kind !== 'timeout' && !/모델 서버 응답 시간 초과/.test(error?.message))) throw error;
+      retried = true;
+      return ask(prompt, purpose);
+    }
   };
   const prepareForReview = (text) => {
     const prepared = task ? TaskEngine.prepare({ ...task, rules: context.rules }, text) : text;
@@ -3291,7 +3360,7 @@ async function evaluateReview(input, original, { task, simpleWriting, local, req
         for (const id of keys) delete result[id];
         const verified = parseEvidence(JSON.stringify(result), context.criteria, draft);
         if (!verified?.ok) throw Error(rejection);
-        return { ...verified, draft };
+        return { ...verified, draft, doubts: reviewDoubts(context, draft).slice(0, 5) };
       }
       const verdictOnly = remaining === 1;
       const makePrompt = localText && draft.length <= 6000 ? textReviewPrompt : reviewPrompt;
@@ -3421,10 +3490,10 @@ async function evaluateReview(input, original, { task, simpleWriting, local, req
           if (!puzzle.accurate(await ask(puzzle.verify, 'recheck')))
             throw Error('모든 단서가 실제 정답의 특징인지 확인할 수 없어요.');
         }
-        return { ok: true, draft, evidence: verdict.evidence, references: verdict.references };
+        return { ok: true, draft, evidence: verdict.evidence, references: verdict.references, doubts: reviewDoubts(context, draft).slice(0, 5) };
       }
       if (verdictOnly && verdict?.draft) {
-        const extra = Grounding.issue(context, verdict.draft);
+        const extra = Grounding.error(context, verdict.draft);
         problem = extra
           ? '보완안을 반영하지 않았어요. ' + extra
           : '마지막 판정에서 새 수정안이 나와 검증을 마치지 못했어요.';
