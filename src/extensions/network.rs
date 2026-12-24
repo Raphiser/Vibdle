@@ -9,7 +9,37 @@ use reqwest::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{io::Read, net::ToSocketAddrs, time::Duration};
+use std::{
+    io::Read,
+    net::{SocketAddr, ToSocketAddrs},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const LOOKUP: Duration = Duration::from_secs(5);
+
+// The system resolver cannot be interrupted, so wait for it on another thread.
+fn lookup(host: &str, port: u16, check: &Check<'_>) -> Result<Vec<SocketAddr>> {
+    let (sender, found) = mpsc::channel();
+    let name = host.to_owned();
+    thread::Builder::new()
+        .spawn(move || {
+            let addresses = (name.as_str(), port).to_socket_addrs();
+            let _ = sender.send(addresses.map(Iterator::collect::<Vec<_>>));
+        })
+        .map_err(|_| "서버 주소 확인 실패")?;
+    let deadline = Instant::now() + LOOKUP;
+    loop {
+        match found.recv_timeout(Duration::from_millis(100)) {
+            Ok(result) => return result.map_err(|_| "서버 주소 확인 실패".into()),
+            Err(_) if Instant::now() >= deadline => {
+                return Err("서버 주소 확인 시간 초과".into());
+            }
+            Err(_) => check()?,
+        }
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -27,7 +57,7 @@ pub struct Connection {
 }
 
 impl Endpoint {
-    pub fn connect(&self, profile: &str) -> Result<Connection> {
+    pub fn connect(&self, profile: &str, check: &Check<'_>) -> Result<Connection> {
         let url = Url::parse(&self.url).map_err(|_| "HTTP 주소를 확인하세요.")?;
         if !matches!(url.scheme(), "http" | "https")
             || url.query().is_some()
@@ -42,10 +72,7 @@ impl Endpoint {
             .port_or_known_default()
             .filter(|p| *p != 0)
             .ok_or("포트 오류")?;
-        let addrs: Vec<_> = (host.trim_matches(['[', ']']), port)
-            .to_socket_addrs()
-            .map_err(|_| "서버 주소 확인 실패")?
-            .collect();
+        let addrs = lookup(host.trim_matches(['[', ']']), port, check)?;
         if addrs.is_empty()
             || !addrs.iter().all(|a| {
                 let ip = a.ip().to_canonical();
@@ -146,18 +173,18 @@ impl Connection {
     }
 }
 pub fn body(response: Response<'_>, limit: u64) -> Result<String> {
-    let mut raw = String::new();
+    let mut raw = Vec::new();
     response
         .take(limit + 1)
-        .read_to_string(&mut raw)
-        .map_err(|_| "UTF-8 응답을 읽을 수 없습니다.")?;
+        .read_to_end(&mut raw)
+        .map_err(|_| "HTTP 연결 실패 · 응답을 끝까지 받지 못했습니다.")?;
     if raw.len() as u64 > limit {
         return Err(format!(
             "HTTP 응답은 {} KiB 이하만 지원합니다.",
             limit / 1024
         ));
     }
-    Ok(raw)
+    String::from_utf8(raw).map_err(|_| "UTF-8 응답을 읽을 수 없습니다.".into())
 }
 
 #[cfg(test)]
@@ -200,16 +227,30 @@ mod tests {
             ("https://127.0.0.1/x?key=1", false, false),
             ("file:///etc/hosts", false, false),
         ] {
-            assert_eq!(endpoint(url).connect("local").is_ok(), local, "local {url}");
             assert_eq!(
-                endpoint(url).connect("openrouter").is_ok(),
+                endpoint(url).connect("local", &|| Ok(())).is_ok(),
+                local,
+                "local {url}"
+            );
+            assert_eq!(
+                endpoint(url).connect("openrouter", &|| Ok(())).is_ok(),
                 api,
                 "api {url}"
             );
         }
-        let mut other = endpoint("http://127.0.0.1:9/x");
-        other.key_env = "OPENAI_API_KEY".into();
-        assert!(other.connect("local").is_err());
+        // A tool may read only its own keys. PATH is always set, so a missing
+        // value cannot be what refuses these names.
+        for name in [
+            "OPENAI_API_KEY",
+            "PATH",
+            "VIBDLE_LOCAL_API_KEY",
+            "TOOL_DEMO",
+        ] {
+            let mut other = endpoint("http://127.0.0.1:9/x");
+            other.key_env = name.into();
+            let error = other.connect("local", &|| Ok(())).err().unwrap();
+            assert!(error.contains("VIBDLE_TOOL_"), "{name}: {error}");
+        }
     }
 
     #[test]
@@ -231,6 +272,18 @@ mod tests {
                 ),
                 "32 KiB",
             ),
+            // The limit falls inside a character.
+            (
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: 33000\r\n\r\n{}",
+                    "가".repeat(11000)
+                ),
+                "32 KiB",
+            ),
+            (
+                "HTTP/1.1 200 OK\r\nContent-Length: 50\r\n\r\n{".into(),
+                "HTTP 연결 실패",
+            ),
         ] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}/x", listener.local_addr().unwrap());
@@ -243,7 +296,7 @@ mod tests {
                     let _ = stream.write_all(reply.as_bytes());
                 }
             });
-            let connection = endpoint(&url).connect("local").unwrap();
+            let connection = endpoint(&url).connect("local", &|| Ok(())).unwrap();
             let error = connection
                 .rest("POST", &json!({"a":1}), &|| Ok(()))
                 .unwrap_err();
@@ -257,7 +310,7 @@ mod tests {
     fn a_stopped_tool_request_does_not_wait_for_the_server() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/x", listener.local_addr().unwrap());
-        let connection = endpoint(&url).connect("local").unwrap();
+        let connection = endpoint(&url).connect("local", &|| Ok(())).unwrap();
         let started = std::time::Instant::now();
         let check = || {
             if started.elapsed() > Duration::from_millis(200) {

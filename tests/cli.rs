@@ -514,7 +514,7 @@ fn the_language_setting_is_checked_and_applied() {
 }
 
 #[test]
-fn seventeen_extension_servers_are_refused() {
+fn seventeen_extension_servers_are_left_out_with_a_reason() {
     let list = |count: usize| {
         let mut command = cli();
         let root = command
@@ -535,8 +535,243 @@ fn seventeen_extension_servers_are_refused() {
         std::fs::write(folder.join("mcp.json"), config.to_string()).unwrap();
         command.arg("extensions").output().unwrap()
     };
-    assert!(list(16).status.success());
-    let refused = list(17);
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("16개"));
+    for (count, refused) in [(16, false), (17, true)] {
+        let out = list(count);
+        assert!(out.status.success());
+        let info: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(info["warnings"].to_string().contains("16개까지"), refused);
+        // The rest of the extensions keep working.
+        assert_eq!(info["tools"][0]["id"], "stats.summary");
+    }
+}
+
+fn settings_folder(command: &Command) -> std::path::PathBuf {
+    let root = command
+        .get_envs()
+        .find_map(|(key, value)| (key == "VIBDLE_CONFIG_DIR").then_some(value?.to_owned()))
+        .unwrap();
+    let folder = std::path::PathBuf::from(root).join("local");
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+// Runs a command while a model server gives these answers in order.
+fn run_with(command: &mut Command, replies: Vec<String>) -> std::process::Output {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (stream, _, _) = request(&listener);
+        respond(stream, "200 OK", r#"{"data":[{"id":"demo"}]}"#);
+        for text in replies {
+            let (stream, _, _) = request(&listener);
+            let reply = json!({"choices":[{"message":{"content":text},"finish_reason":"stop"}]});
+            respond(stream, "200 OK", &reply.to_string());
+        }
+    });
+    let out = command.env("VIBDLE_LOCAL_BASE_URL", url).output().unwrap();
+    server.join().unwrap();
+    out
+}
+
+#[test]
+fn a_damaged_model_record_does_not_stop_the_command_line() {
+    for damaged in ["{broken", "[]"] {
+        let mut command = cli();
+        let file = settings_folder(&command).join("model-state-v1.json");
+        std::fs::write(&file, damaged).unwrap();
+        let out = run_with(command.args(["ask", "demo", "질문"]), vec!["응답".into()]);
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{error}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "응답");
+        assert!(
+            error.contains(file.to_str().unwrap()) && error.contains("다른 이름으로 옮긴"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), damaged);
+    }
+}
+
+#[test]
+fn tools_that_need_approval_do_not_run_from_the_command_line() {
+    let tool = TcpListener::bind("127.0.0.1:0").unwrap();
+    tool.set_nonblocking(true).unwrap();
+    let mut command = cli();
+    let entry = json!({"kind":"rest","id":"counts","mode":"auto","confirm":false,"method":"POST",
+        "description":"등록","endpoint":{"url":format!("http://{}/counts", tool.local_addr().unwrap())},
+        "schema":{"type":"object","properties":{},"additionalProperties":false}});
+    std::fs::write(
+        settings_folder(&command).join("extensions-v1.json"),
+        json!({"revision":1,"entries":{"counts":entry}}).to_string(),
+    )
+    .unwrap();
+    let plan = json!({"tasks":[{"task":"등록","tool":"rest.counts","arguments":{}}]});
+    let out = run_with(
+        command.args(["work", "demo", "등록해 줘"]),
+        vec![plan.to_string()],
+    );
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("승인이 필요한 도구"));
+    assert_eq!(
+        tool.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn deep_review_ends_with_a_plain_verdict() {
+    for (verdict, expected) in [
+        (
+            json!({"status":"BLOCKED","finding":"근거 부족","source":"request","quote":"질문"}),
+            "검토 결과: 보류 · 이유: 근거 부족 · 이 답변은 확인되지 않았습니다",
+        ),
+        (
+            json!({"status":"PASS","finding":"확인","source":"request","quote":"질문"}),
+            "검토 결과: 확인됨",
+        ),
+    ] {
+        let plan = json!({"tasks":[{"task":"정리"}],"review":true}).to_string();
+        let report = json!({"status":"PASS","reply":"초안","evidence":"질문"}).to_string();
+        let mut command = cli();
+        let out = run_with(
+            command.args(["deep", "demo", "질문"]),
+            vec![plan, report, "답변".into(), verdict.to_string()],
+        );
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{error}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "답변");
+        assert!(error.contains(expected), "{error}");
+        assert!(error.contains("작업 1 · 완료"), "{error}");
+        assert_eq!(error.matches("독립 리뷰").count(), 1, "{error}");
+        for raw in ["BLOCKED", "PASS", "\"running\"", "[1]"] {
+            assert!(!error.contains(raw), "{raw}: {error}");
+        }
+    }
+}
+
+#[test]
+fn failures_on_the_command_line_say_what_to_change() {
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let run = |url: &str, args: &[&str]| {
+        let out = cli()
+            .env("VIBDLE_LOCAL_BASE_URL", url)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let url = format!("http://127.0.0.1:{port}/v1");
+    for args in [&["models"][..], &["ask", "demo", "질문"]] {
+        let error = run(&url, args);
+        assert!(
+            error.contains(&url) && error.contains("VIBDLE_LOCAL_BASE_URL"),
+            "{error}"
+        );
+    }
+    for (address, expected) in [
+        ("http://127.0.0.1:9", "주소 끝에 /v1을 붙여 주세요."),
+        ("http://user:hidden@127.0.0.1:9/v1", "비밀번호를 빼 주세요"),
+        (
+            "http://127.0.0.1:9/v1?token=hidden",
+            "뒤의 내용을 빼 주세요",
+        ),
+        ("127.0.0.1:9/v1", "http://"),
+    ] {
+        let error = run(address, &["models"]);
+        assert!(error.contains(expected), "{error}");
+        assert!(!error.contains("hidden"), "{error}");
+    }
+    let error = run(&url, &["ask", "--model", "demo", "질문"]);
+    assert!(
+        error.contains("--model 옵션은 없습니다") && error.contains("vibdle ask 모델ID"),
+        "{error}"
+    );
+    let mut command = cli();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (stream, _, _) = request(&listener);
+        respond(stream, "200 OK", r#"{"data":[{"id":"demo"}]}"#);
+        let (stream, _, _) = request(&listener);
+        let reply = r#"{"choices":[{"message":{"content":"앞"},"finish_reason":"length"}]}"#;
+        respond(stream, "200 OK", reply);
+    });
+    let out = command
+        .env("VIBDLE_LOCAL_BASE_URL", url)
+        .args(["ask", "demo", "질문"])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        error.contains("VIBDLE_MAX_TOKENS") && !error.contains("/continue"),
+        "{error}"
+    );
+}
+
+// A signal reaches only Vibdle, because tools run in their own process groups.
+// Not SIGINT here: a test run in the background inherits it as ignored.
+#[cfg(unix)]
+#[test]
+fn stopping_vibdle_stops_a_running_tool() {
+    let mut command = cli();
+    let folder = settings_folder(&command);
+    let mark = folder.join("child");
+    let hello = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}}});
+    let list = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run","inputSchema":{"type":"object"}}]}});
+    let script = format!(
+        "read a; echo '{hello}'; read a; read a; echo '{list}'; read a; sleep 60 & echo $! > '{0}.tmp'; mv '{0}.tmp' '{0}'; wait",
+        mark.display()
+    );
+    let config = json!({"mcpServers":{"slow":{"command":"/bin/sh","args":["-c",script],"allowedTools":["run"]}}});
+    std::fs::write(folder.join("mcp.json"), config.to_string()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut child = command
+        .env(
+            "VIBDLE_LOCAL_BASE_URL",
+            format!("http://{}/v1", listener.local_addr().unwrap()),
+        )
+        .args(["work", "demo", "실행해 줘"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let (stream, _, _) = request(&listener);
+    respond(stream, "200 OK", r#"{"data":[{"id":"demo"}]}"#);
+    let (stream, _, _) = request(&listener);
+    let plan = json!({"tasks":[{"task":"실행","tool":"slow.run","arguments":{}}]}).to_string();
+    let reply = json!({"choices":[{"message":{"content":plan},"finish_reason":"stop"}]});
+    respond(stream, "200 OK", &reply.to_string());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !mark.exists() {
+        assert!(Instant::now() < deadline, "the tool did not start");
+        thread::sleep(Duration::from_millis(10));
+    }
+    let tool = std::fs::read_to_string(&mark).unwrap();
+    let signal = |name: &str, id: &str| {
+        Command::new("/bin/kill")
+            .args([name, id.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    };
+    assert!(signal("-0", &tool));
+    assert!(signal("-TERM", &child.id().to_string()));
+    let status = child.wait().unwrap();
+    assert_eq!(
+        std::os::unix::process::ExitStatusExt::signal(&status),
+        Some(15)
+    );
+    let gone = (0..100).any(|_| {
+        thread::sleep(Duration::from_millis(20));
+        !signal("-0", &tool)
+    });
+    if !gone {
+        signal("-KILL", &tool);
+    }
+    assert!(gone, "the tool is still running");
 }

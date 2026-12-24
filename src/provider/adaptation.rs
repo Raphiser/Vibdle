@@ -14,6 +14,8 @@ pub(crate) enum Auxiliary {
     Meaning,
     Review,
     Recheck,
+    // A quick look at a new answer. It must not shorten the first real review.
+    Plan,
 }
 
 // Per kind, because a two-word classification, a set of buttons and a
@@ -62,7 +64,9 @@ impl Observed {
         let (minimum, initial, maximum) = match kind {
             Auxiliary::Criteria | Auxiliary::Options => (15, if reasoning { 55 } else { 28 }, 105),
             Auxiliary::Screen | Auxiliary::Meaning => (12, if reasoning { 40 } else { 20 }, 75),
-            Auxiliary::Review | Auxiliary::Recheck => (25, if reasoning { 90 } else { 55 }, 150),
+            Auxiliary::Review | Auxiliary::Recheck | Auxiliary::Plan => {
+                (25, if reasoning { 90 } else { 55 }, 150)
+            }
         };
         let clock = if self.elapsed_ms > 0 {
             self.elapsed_ms.div_ceil(1000) * 2 + 6
@@ -70,7 +74,10 @@ impl Observed {
             initial
         };
         let reserve = if self.retry_budget > 0 { 20 } else { 0 };
-        let size = if matches!(kind, Auxiliary::Review | Auxiliary::Recheck) {
+        let size = if matches!(
+            kind,
+            Auxiliary::Review | Auxiliary::Recheck | Auxiliary::Plan
+        ) {
             (requested / 1024).min(12) * 3
         } else {
             0
@@ -88,7 +95,7 @@ pub(crate) struct ProposalSettings {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Model {
     proposals: ProposalSettings,
-    observations: [Observed; 6],
+    observations: [Observed; 7],
     completion_limit: bool,
     output_cap: Option<u64>,
     omit_stream_options: bool,
@@ -96,6 +103,8 @@ pub(super) struct Model {
     no_effort: bool,
     no_template_options: bool,
     simplify_planning: bool,
+    // The chat template opens the reasoning itself, so only </think> arrives.
+    untagged_reasoning: bool,
 }
 
 // Read a bounded error body only to classify it. It is never shown or stored.
@@ -118,9 +127,47 @@ pub(super) fn exceeds_context(text: &str) -> bool {
         "longer than the model's context",
         "exceeds the available context",
         "maximum input length",
+        "exceed context limit",
     ]
     .iter()
     .any(|term| text.contains(term))
+}
+
+// Only an explicit output ceiling. A context-window error depends on this
+// specific prompt and is not a per-model cap.
+fn output_cap(text: &str) -> Option<u64> {
+    static CAP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"\bmax(?:_completion)?_tokens[`'"]?(?: must be at most | must be less than or equal to `?| must be <= | cannot exceed |: \d+ > | is too large: \d+\. this model supports at most )(\d+)"#,
+        )
+        .unwrap()
+    });
+    if exceeds_context(text) {
+        return None;
+    }
+    let digits = CAP.captures(text)?.get(1)?;
+    // "4,096" must not be read as 4.
+    let grouped = text[digits.end()..]
+        .strip_prefix([',', '.'])
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    digits.as_str().parse().ok().filter(|n| *n > 0 && !grouped)
+}
+
+pub(super) fn exceeds_output(text: &str) -> bool {
+    !exceeds_context(text)
+        && ["max_tokens", "max_completion_tokens"]
+            .iter()
+            .any(|name| text.contains(name))
+        && [
+            "too large",
+            "must be at most",
+            "less than or equal to",
+            "must be <=",
+            "cannot exceed",
+            "maximum allowed",
+        ]
+        .iter()
+        .any(|term| text.contains(term))
 }
 
 // The server counted this exact prompt. When only the answer allowance is too
@@ -131,7 +178,7 @@ pub(super) fn fit_context(body: &mut Value, text: &str) -> bool {
     });
     static INPUT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(
-            r"(\d+) (?:input tokens|(?:tokens )?in the (?:messages|prompt)|of text input)",
+            r"(\d+) (?:input tokens|(?:tokens )?in the (?:messages|prompt)|(?:tokens )?from the input messages|(?:tokens )?of text input)",
         )
         .unwrap()
     });
@@ -184,7 +231,15 @@ impl Provider {
         limits: Limits,
         requested: u64,
     ) -> (u64, Duration) {
-        let observed = self.preferences(id).observations[kind as usize];
+        let seen = self.preferences(id).observations;
+        let observed = match kind {
+            // The same work on the same document. A first recheck without a
+            // measurement of its own may expect to take as long.
+            Auxiliary::Recheck if seen[kind as usize].elapsed_ms == 0 => {
+                seen[Auxiliary::Review as usize]
+            }
+            _ => seen[kind as usize],
+        };
         let reserve = observed.reasoning + observed.reasoning / 2;
         let budget = requested.max(observed.retry_budget).max(match kind {
             Auxiliary::Options => reserve + 512,
@@ -216,7 +271,7 @@ impl Provider {
                     | Auxiliary::Options
                     | Auxiliary::Meaning
                     | Auxiliary::Criteria => 512,
-                    Auxiliary::Review | Auxiliary::Recheck => 1024,
+                    Auxiliary::Review | Auxiliary::Recheck | Auxiliary::Plan => 1024,
                 };
                 body["reasoning"] = json!({"max_tokens":target});
             }
@@ -236,6 +291,12 @@ impl Provider {
     }
     pub(crate) fn simple_planning(&self, id: &str) -> bool {
         self.preferences(id).simplify_planning
+    }
+    pub(super) fn untagged_reasoning(&self, id: &str) -> bool {
+        self.preferences(id).untagged_reasoning
+    }
+    pub(super) fn remember_untagged_reasoning(&self, id: &str, value: bool) {
+        self.update_preferences(id, |m| m.untagged_reasoning = value);
     }
     pub(crate) fn cap_output(&self, id: &str, requested: u64) -> u64 {
         self.preferences(id)
@@ -280,33 +341,16 @@ impl Provider {
     // A pre-generation 400/422 can name an incompatible parameter. Never
     // retry transport failures, authentication failures, 429s or server errors.
     pub(super) fn rejected_parameter(&self, body: &Value, text: &str) -> bool {
-        // Only learn an explicit output ceiling. A context-window error
-        // depends on this specific prompt and is not a per-model output cap.
-        for name in ["max_tokens", "max_completion_tokens"] {
-            let Some(sent) = body[name].as_u64() else {
-                continue;
-            };
-            for constraint in [
-                " must be at most ",
-                " must be less than or equal to ",
-                " must be <= ",
-                " cannot exceed ",
-            ] {
-                if let Some((_, value)) = text.split_once(&format!("{name}{constraint}"))
-                    && let Some(digits) = value.split(|c: char| !c.is_ascii_digit()).next()
-                    && let Ok(cap) = digits.parse::<u64>()
-                    && cap > 0
-                    && cap < sent
-                    && !value[digits.len()..]
-                        .strip_prefix([',', '.'])
-                        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
-                {
-                    self.update_preferences(body["model"].as_str().unwrap_or_default(), |m| {
-                        m.output_cap = Some(cap)
-                    });
-                    return true;
-                }
-            }
+        let sent = ["max_tokens", "max_completion_tokens"]
+            .iter()
+            .find_map(|name| body[*name].as_u64());
+        if let Some(cap) = output_cap(text)
+            && sent.is_some_and(|sent| cap < sent)
+        {
+            self.update_preferences(body["model"].as_str().unwrap_or_default(), |m| {
+                m.output_cap = Some(cap)
+            });
+            return true;
         }
         if ![
             "unsupported",
@@ -405,7 +449,15 @@ mod tests {
         );
         assert!(measure("a", Review).0 >= 8192);
         assert!(measure("a", Review).1 <= Duration::from_secs(150));
-        assert_eq!(measure("a", Recheck), review);
+        assert_eq!(measure("a", Recheck), measure("a", Review));
+        server.observe("a", Recheck, Duration::from_secs(2), Some(&json!({})));
+        assert!(measure("a", Recheck).1 < measure("a", Review).1);
+        // A quick plan leaves the time allowed for a review alone.
+        let review = measure("c", Review);
+        server.observe("c", Plan, Duration::from_secs(2), Some(&json!({})));
+        assert!(measure("c", Plan).1 < review.1);
+        assert_eq!(measure("c", Review), review);
+        assert_eq!(measure("c", Recheck), review);
     }
 
     #[test]
@@ -459,6 +511,34 @@ mod tests {
     }
 
     #[test]
+    fn output_caps_are_read_from_each_known_wording() {
+        for error in [
+            "max_tokens is too large: 16384. this model supports at most 4096 completion tokens, whereas you provided 16384.",
+            "max_tokens: 16384 > 4096, which is the maximum allowed number of output tokens for this model",
+            "`max_tokens` must be less than or equal to `4096`, the maximum value for `max_tokens`",
+            "`max_tokens` must be less than or equal to 4096",
+            "'max_completion_tokens' cannot exceed 4096",
+        ] {
+            let server = Provider::intranet("http://127.0.0.1:8000/v1", None).unwrap();
+            let mut body = json!({"model":"x","max_tokens":16384});
+            assert!(server.rejected_parameter(&body, error), "{error}");
+            server.adapt(&mut body);
+            assert_eq!(body["max_tokens"], 4096, "{error}");
+            assert!(!server.rejected_parameter(&body, error), "{error}");
+            assert!(exceeds_output(error));
+        }
+        let server = Provider::intranet("http://127.0.0.1:8000/v1", None).unwrap();
+        let body = json!({"model":"x","max_tokens":16384});
+        for context in [
+            "max_tokens is too large: 16384. this model supports at most 4096 completion tokens; maximum context length is 8192",
+            "input length and `max_tokens` exceed context limit: 188240 + 21333 > 200000",
+        ] {
+            assert!(!server.rejected_parameter(&body, context));
+            assert!(exceeds_context(context) && !exceeds_output(context));
+        }
+    }
+
+    #[test]
     fn preferences_are_scoped_to_server_and_model() {
         let a = Provider::intranet("http://127.0.0.1:8000/v1", None).unwrap();
         let b = Provider::intranet("http://127.0.0.1:8000/v1", None).unwrap();
@@ -499,6 +579,7 @@ mod tests {
         for text in [
             "this model's maximum context length is 8192 tokens. however, you requested 9000 tokens (5000 in the messages, 4000 in the completion).",
             "'max_tokens' or 'max_completion_tokens' is too large: 4000. this model's maximum context length is 8192 tokens and your request has 5000 input tokens (4000 > 8192 - 5000).",
+            "requested token count exceeds the model's maximum context length of 8192 tokens. you requested a total of 9000 tokens: 5000 tokens from the input messages and 4000 tokens for the completion.",
         ] {
             assert!(exceeds_context(text));
             let mut body = json!({"max_tokens":4000});

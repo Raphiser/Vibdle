@@ -11,8 +11,11 @@ fn answer(message: &Value) -> Result<String> {
         return Err("예상하지 않은 도구 호출을 차단했습니다.".into());
     }
     let text = message["content"].as_str().unwrap_or_default().trim();
-    if text.is_empty() || text.starts_with("<tool_call>") {
-        return Err("답변이 비어 있거나 도구 파서 설정을 확인해야 합니다.".into());
+    if text.starts_with("<tool_call>") {
+        return Err(crate::completion::TOOL_TEXT.into());
+    }
+    if text.is_empty() {
+        return Err(crate::failure::EMPTY.into());
     }
     Ok(text.to_string())
 }

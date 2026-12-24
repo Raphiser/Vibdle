@@ -499,4 +499,30 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_request_goes_only_to_the_provider_it_was_prepared_for() {
+        let mut session = Session::load(Some(Cloud::OpenRouter), None, |_| None).unwrap();
+        let set = |provider: &str| {
+            json!({"provider":provider,"key":format!("dummy-{provider}")}).to_string()
+        };
+        assert!(session.apply(set("openrouter").as_bytes()).is_ok());
+        // An older page that sends no revision only ever meant OpenRouter.
+        assert!(session.authorized(None).is_ok());
+        assert!(session.apply(set("openai").as_bytes()).is_ok());
+        assert!(matches!(session.authorized(None), Err(Error(409, _))));
+        assert!(session.authorized(Some(session.revision)).is_ok());
+        assert!(matches!(session.authorized(Some(1)), Err(Error(409, _))));
+        // Two edits prepared from the same page. The later one is refused.
+        let first = session.prepare(set("anthropic").as_bytes()).ok().unwrap();
+        let second = session.prepare(set("openrouter").as_bytes()).ok().unwrap();
+        assert!(session.commit(first).is_ok());
+        assert!(matches!(session.commit(second), Err(Error(409, _))));
+        assert!(session.selected() == Some(Cloud::Anthropic));
+        let stale = json!({"provider":"openai","keyRevision":0}).to_string();
+        assert!(matches!(
+            session.prepare(stale.as_bytes()),
+            Err(Error(409, _))
+        ));
+    }
 }

@@ -25,6 +25,8 @@ pub fn is_auto(model: &str) -> bool {
     matches!(model, AUTO | "@rizz-auto")
 }
 const FILE: &str = "servers-v1.json";
+// Every question would otherwise wait for a server that no longer answers.
+const SILENCE: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,9 +85,23 @@ fn metrics(text: &str) -> Option<Load> {
 
 struct Sample {
     catalog: Result<Catalog>,
+    // The listing of a busy server that did not answer in time. The server may
+    // still generate, so its last known models remain usable as a fallback.
+    known: Option<Catalog>,
+    silent: Option<Silence>,
     load: Option<Load>,
     elapsed_ms: u128,
     baseline: usize,
+}
+#[derive(Clone, Copy)]
+struct Silence {
+    until: Instant,
+    wait: Duration,
+}
+impl Sample {
+    fn models(&self) -> Option<&Catalog> {
+        self.catalog.as_ref().ok().or(self.known.as_ref())
+    }
 }
 impl Node {
     fn load(&self) -> Option<Load> {
@@ -96,7 +112,7 @@ impl Node {
             .and_then(|s| metrics(&s))
     }
 
-    fn inspect(&self) -> Sample {
+    fn inspect(&self, previous: Option<&Sample>) -> Sample {
         let start = Instant::now();
         let baseline = self.active.load(Ordering::Relaxed);
         let catalog = self
@@ -106,8 +122,23 @@ impl Node {
             .and_then(Provider::quick_catalog);
         let elapsed_ms = start.elapsed().as_millis();
         let load = catalog.is_ok().then(|| self.load()).flatten();
+        let silent = catalog
+            .as_ref()
+            .is_err_and(|e| crate::failure::kind(e) == "timeout")
+            .then(|| {
+                let wait = previous
+                    .and_then(|s| s.silent)
+                    .map_or(SILENCE, |s| (s.wait * 2).min(SILENCE * 6));
+                Silence {
+                    until: Instant::now() + wait,
+                    wait,
+                }
+            });
+        let known = silent.and(previous).and_then(Sample::models).cloned();
         Sample {
             catalog,
+            known,
+            silent,
             load,
             elapsed_ms,
             baseline,
@@ -377,11 +408,27 @@ impl Router {
                 .updated
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
         {
+            let now = Instant::now();
+            let mut previous: Vec<_> = std::mem::take(&mut state.samples)
+                .into_iter()
+                .map(Some)
+                .collect();
+            previous.resize_with(self.nodes.len(), || None);
             state.samples = thread::scope(|s| {
                 let handles = self
                     .nodes
                     .iter()
-                    .map(|node| s.spawn(|| node.inspect()))
+                    .zip(previous)
+                    .map(|(node, last)| {
+                        s.spawn(move || match last {
+                            Some(sample)
+                                if !force && sample.silent.is_some_and(|s| s.until > now) =>
+                            {
+                                sample
+                            }
+                            last => node.inspect(last.as_ref()),
+                        })
+                    })
                     .collect::<Vec<_>>();
                 handles.into_iter().map(|h| h.join().unwrap()).collect()
             });
@@ -500,7 +547,7 @@ impl Router {
         let state = self.snapshot(false);
         let mut result = Catalog::new();
         for (node, s) in self.nodes.iter().zip(&state.samples) {
-            let Ok(catalog) = &s.catalog else { continue };
+            let Some(catalog) = s.models() else { continue };
             for (model, limits) in catalog {
                 if !is_auto(model) {
                     add_model(&mut result, model, *limits);
@@ -570,13 +617,14 @@ impl Router {
         if let Some(message) = &self.damaged {
             return Err(message.clone());
         }
+        let given = limits;
         let mut state = self.snapshot(false);
         if !is_auto(model)
             && state.samples.iter().any(|s| s.catalog.is_ok())
             && !state
                 .samples
                 .iter()
-                .any(|s| s.catalog.as_ref().is_ok_and(|c| c.contains_key(model)))
+                .any(|s| s.models().is_some_and(|c| c.contains_key(model)))
         {
             return Err(
                 "연결된 서버에서 이 모델을 찾을 수 없어요. 모델 목록에서 다시 선택하세요.".into(),
@@ -589,16 +637,39 @@ impl Router {
             .zip(&state.samples)
             .enumerate()
             .filter_map(|(i, (node, s))| {
-                let models = s.catalog.as_ref().ok()?;
-                if node.client.as_ref().ok()?.cooling_down() {
-                    return None;
-                }
-                let id = if is_auto(model) {
-                    node.auto_model(models)?
-                } else {
-                    model
+                let client = node.client.as_ref().ok()?;
+                let (id, limits) = match s.models() {
+                    Some(models) => {
+                        let id = if is_auto(model) {
+                            node.auto_model(models)?
+                        } else {
+                            model
+                        };
+                        (id, *models.get(id)?)
+                    }
+                    // Never listed, but only because it was too slow to answer.
+                    None => {
+                        s.silent?;
+                        let id = if is_auto(model) {
+                            &node.spec.model
+                        } else {
+                            model
+                        };
+                        if id.is_empty() {
+                            return None;
+                        }
+                        (id, given)
+                    }
                 };
-                let limits = *models.get(id)?;
+                // A server that just failed is avoided only while another one
+                // can take the request.
+                let cooldown = client.cooldown();
+                let rank = match (&s.catalog, &s.known) {
+                    _ if !cooldown.is_zero() => 2,
+                    (Ok(_), _) => 0,
+                    (_, Some(_)) => 1,
+                    _ => 3,
+                };
                 if image && limits.image == Some(false) {
                     unsupported = true;
                     return None;
@@ -610,13 +681,28 @@ impl Router {
                 let turn = (i + self.nodes.len() - state.next) % self.nodes.len();
                 // Prefer confirmed vision support to unadvertised capabilities.
                 // Text-only requests retain the existing load/rotation order.
-                let score = (image && limits.image.is_none(), load.waiting, busy, s.load.is_none(), turn);
+                let score = (
+                    rank,
+                    cooldown,
+                    image && limits.image.is_none(),
+                    load.waiting,
+                    busy,
+                    s.load.is_none(),
+                    turn,
+                );
                 Some((score, i, node, id.to_string(), limits, s.load))
             })
             .min_by_key(|r| r.0)
             .map(|(_, i, n, m, l, s)| (i, n, m, l, s))
-            .ok_or(if unsupported { NO_IMAGE } else {
-                "사용 가능한 폐쇄망 서버가 없습니다. 연결과 모델 ID를 확인하거나 10초 후 다시 시도하세요."
+            .ok_or_else(|| match &state.samples[..] {
+                _ if unsupported => NO_IMAGE.to_string(),
+                [
+                    Sample {
+                        catalog: Err(reason),
+                        ..
+                    },
+                ] => reason.clone(),
+                _ => "사용 가능한 폐쇄망 서버가 없습니다. 서버 연결과 모델 ID를 확인하세요.".into(),
             })?;
         // Reservation and tie-break rotation are one operation across concurrent workers.
         state.next = (i + 1) % self.nodes.len();
@@ -708,6 +794,8 @@ vllm:num_requests_running{engine="1"} 2.0 99999
             state.samples = (0..2)
                 .map(|_| Sample {
                     catalog: Ok(Catalog::from([("q".to_string(), Limits::default())])),
+                    known: None,
+                    silent: None,
                     load: None,
                     elapsed_ms: 1,
                     baseline: 0,

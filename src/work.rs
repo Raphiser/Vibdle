@@ -317,13 +317,21 @@ fn verify(plan: Option<&Plan>, registry: &Registry, prompt: &str) -> Result<()> 
         if name == "vibdle-core" {
             continue;
         }
-        if prefix == '$' && !jobs.iter().any(|j| j.skill.as_deref() == Some(name)) {
-            registry.instructions(name).map_err(|_| {
+        if prefix == '$'
+            && !jobs
+                .iter()
+                .any(|j| j.skill.as_deref() == Some(name.as_str()))
+        {
+            registry.instructions(&name).map_err(|_| {
                 format!("스킬 {name}을 사용할 수 없습니다. 사용 중지 여부와 형식을 확인하세요.")
             })?;
             return Err(format!("요청한 스킬 {name}이 계획에서 누락되었습니다."));
         }
-        if prefix == '@' && !jobs.iter().any(|j| j.tool.as_deref() == Some(name)) {
+        if prefix == '@'
+            && !jobs
+                .iter()
+                .any(|j| j.tool.as_deref() == Some(name.as_str()))
+        {
             return Err(format!(
                 "요청한 도구 {name}이 계획에 없습니다. 등록 상태와 연결을 확인하세요."
             ));
@@ -533,13 +541,13 @@ impl Engine<'_> {
         let mut present = |frame| emit(self.language.public_frame(frame));
         let emit = &mut present;
         emit(json!({"stage":"요청 분석 및 작업 계획 중"}))?;
-        let reg = Registry::load(self.profile, self.current)?;
+        let instruction = self.instruction.unwrap_or(prompt);
+        let reg = Registry::load(self.profile, Some(instruction), self.current)?;
         self.check()?;
         if !reg.warnings().is_empty() {
             emit(json!({"warnings":reg.warnings()}))?;
         }
         let core = reg.instructions("vibdle-core")?;
-        let instruction = self.instruction.unwrap_or(prompt);
         let planner = if self.guidance && mode == Mode::Auto {
             guidance::PLANNER
         } else {

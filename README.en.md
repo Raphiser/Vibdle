@@ -167,6 +167,11 @@ Press `Ctrl+C` in the server terminal to stop Vibdle. The `api ui` launcher and 
 
 Interactive CLI chat saves completed turns to the same work archive as the web UI. Use `/history` to list threads and `/resume 1` to select a thread for the next prompt. Use `/clear` to start fresh while keeping previous threads. One-shot commands and piped input do not save conversations. Use `/probe` to test tool calling. Use `/help` to list the commands. Exit with `/quit`, `/exit` or `Ctrl+D`; an empty line is ignored. A server error does not end the chat. `--version` prints the version.
 
+- Starting `chat` without a model ID shows numbered candidates. Enter a number or an ID, or `/models` for the full list. An ID that is not listed must be entered twice.
+- Terminals on macOS and Linux accept long questions and multi-line pastes as one question. Press `Enter` after pasting to send. The terminal must support bracketed paste. The Windows console and piped input read one question per line, so use the web UI for multi-line material there.
+- Mistyped commands such as `/help save` or a lone `/` stay on the device. A question that starts with a path, such as `/etc/hosts explained`, is still sent.
+- `deep` ends with a verdict on standard error: `확인됨` (confirmed), `문제 발견` (issues found) or `보류` (unverified), with the reason. An unverified answer is still printed and the exit code is 0.
+
 ## Agent diagnostics
 
 In **Settings → Advanced → Automatic setup for new models** (**설정 → 고급 설정 → 처음 쓰는 모델 자동 설정**), enable or disable automatic diagnostics. They are on by default for the air-gapped profile and opt-in for Vibdle API. Vibdle saves this preference in `auto-diagnosis.json` for each profile. If there is no saved preference, `VIBDLE_AUTO_DIAGNOSE=0` disables the air-gapped default.
@@ -244,7 +249,7 @@ On Apple Silicon, extract `Vibdle-Local-macOS-arm64.zip` and run **Vibdle Local.
 
 Vibdle queries each server's `/v1/models` and `/metrics` endpoints and can reuse results for up to one second. It compares queued requests first and running requests second. When metrics are unavailable, Vibdle uses zero as the unknown queue count and estimates load from the tasks it has assigned. Ties favor measured load and rotate among equivalent servers. Connection timing is informational. [vLLM metrics](https://docs.vllm.ai/en/stable/design/metrics/) · [SGLang metrics](https://github.com/sgl-project/sglang/blob/main/docs/docs/references/production_metrics.mdx)
 
-A server that fails to return a model list is excluded from selection. A connection error, timeout, HTTP 429, or HTTP 5xx blocks new assignments to that server for 10 seconds. Vibdle skips retries for already-sent tasks. The main agent stays on its server through synthesis and review. The limit of three concurrent subagents applies across all servers.
+A server that fails to return a model list is used after the others if Vibdle has seen its models before. A connection error, timeout, HTTP 429, or HTTP 5xx blocks new assignments to that server for 10 seconds, growing to at most 60 seconds if failures continue. If no other server is available, Vibdle still sends the request to a paused server. Vibdle skips retries for already-sent tasks. The main agent stays on its server through synthesis and review. The limit of three concurrent subagents applies across all servers.
 
 ### Per-model settings with automatic routing
 
@@ -254,6 +259,10 @@ A server that fails to return a model list is excluded from selection. A connect
 - The reply and subagent details show the actual server, model, source of settings, and token settings. The composer keeps the shared default for the next request. If you chose an explicit model ID, subagents also run on servers that offer that same ID.
 
 Vibdle saves the server list in `~/.vibdle/local/servers-v1.json`, or below `local` in `VIBDLE_CONFIG_DIR`. Keys entered in the UI stay in memory, so re-enter them after restart. If the file is damaged, Vibdle still opens and shows where the file is. Saving servers again keeps the original as `servers-v1.damaged-<time>.json`. Saving an empty server list returns to the single-server environment configuration. `VIBDLE_LOCAL_API_KEY` applies only to a server matching the default address. Diagnostics for an explicit model ID stay on one server. Multi-server diagnostics and applied settings are grouped by the server address list and model ID. Reordering servers retains the same records.
+
+### Separating reasoning on the server
+
+For models that print their reasoning, such as Qwen3 or DeepSeek-R1, separate it from the answer on the server. Both vLLM and SGLang take `--reasoning-parser` with a name that matches the model, for example `--reasoning-parser qwen3`. Check your server version's documentation for the supported names. Without it, Vibdle still removes the text before `</think>`. A model that starts reasoning without an opening tag may briefly show it as answer text in its first reply.
 
 Deploy the target platform's **vibdle-local** build on an air-gapped network. Its connections are limited to the local profile. Both builds start with the local profile by default and keep the selected connection profile for the running session.
 

@@ -138,3 +138,26 @@ impl History {
         Ok(())
     }
 }
+
+#[test]
+fn a_choice_made_in_another_running_copy_is_kept() {
+    let dir = std::env::temp_dir().join(format!("vibdle-choice-{}", getrandom::u64().unwrap()));
+    let open = || History {
+        dir: Some(dir.clone()),
+        choices: Choices::read(&dir).unwrap_or_default(),
+    };
+    let model = |id: &str| {
+        Some(Model {
+            id: id.into(),
+            manual: false,
+        })
+    };
+    let (mut first, mut second) = (open(), open());
+    first.remember(Cloud::OpenAI, model("a")).unwrap();
+    second.remember(Cloud::Anthropic, model("b")).unwrap();
+    let merged = open();
+    assert!(merged.provider() == Some(Cloud::Anthropic));
+    assert_eq!(merged.model(Cloud::OpenAI).unwrap().id, "a");
+    assert_eq!(merged.model(Cloud::Anthropic).unwrap().id, "b");
+    fs::remove_dir_all(dir).unwrap();
+}

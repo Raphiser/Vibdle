@@ -263,10 +263,19 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
         second_ui.token
     ))
     .assert_error(403);
-    assert_eq!(
-        ui.raw("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").status(),
-        403
-    );
+    // Only the Host is wrong. A page on another site can point its own name at
+    // this computer, and the browser would then send everything else.
+    let port = ui.host.rsplit(':').next().unwrap();
+    for host in ["localhost", &format!("example.test:{port}")] {
+        for path in ["/", "/api/status"] {
+            let refused = ui.raw(&format!(
+                "GET {path} HTTP/1.1\r\nHost: {host}\r\nCookie: {}\r\nX-Vibdle-Token: {}\r\n\r\n",
+                ui.cookie, ui.token
+            ));
+            assert_eq!(refused.status(), 403, "{host}{path}");
+            assert!(!refused.text().contains(&ui.token));
+        }
+    }
     // Another local user can reach the port, but never the page or its token.
     for (path, cookie) in [
         ("/", ""),
@@ -3508,6 +3517,553 @@ fn questions_templates_and_personal_records_have_size_limits() {
     };
     padded("personal-v1.json", "/api/personal", 16 * 1024 * 1024);
     padded("templates-v1.json", "/api/templates", 512 * 1024);
+    drop(ui);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+// Answers every connection on its own thread, so a slow reply holds nobody up.
+struct Mock {
+    address: String,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<thread::JoinHandle<()>>,
+}
+impl Mock {
+    fn new(handler: impl Fn(&Http) -> String + Send + Sync + 'static) -> Self {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (done, handler) = (stop.clone(), Arc::new(handler));
+        let thread = thread::spawn(move || {
+            while !done.load(Ordering::SeqCst) {
+                let Ok((stream, _)) = listener.accept() else {
+                    thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                let handler = handler.clone();
+                thread::spawn(move || {
+                    configure(&stream);
+                    let mut out = stream.try_clone().unwrap();
+                    let reply = handler(&Http::read(stream));
+                    let _ = out.write_all(reply.as_bytes());
+                });
+            }
+        });
+        Self {
+            address,
+            stop,
+            thread: Some(thread),
+        }
+    }
+    fn url(&self) -> String {
+        format!("http://{}/v1", self.address)
+    }
+}
+impl Drop for Mock {
+    fn drop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+fn http(status: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+fn listing(id: &str) -> String {
+    http("200 OK", &json!({"data":[{"id":id}]}).to_string())
+}
+
+fn register(ui: &Ui, mock: &Mock) -> Value {
+    let saved = ui.post(
+        "/api/servers",
+        json!({"servers":[{"name":"사내","url":mock.url(),"model":"m"}]}),
+    );
+    saved.assert_success();
+    saved.json()["keyRevision"].clone()
+}
+
+#[test]
+fn one_failure_does_not_pause_the_only_registered_server() {
+    let mock = Mock::new(|request| {
+        if request.line.contains("/models ") {
+            return listing("m");
+        }
+        if request.line.contains("/metrics ") {
+            return http("404 Not Found", "{}");
+        }
+        let body = request.json();
+        let prompt = body["messages"].as_array().unwrap().last().unwrap()["content"].to_string();
+        if prompt.contains("fail") {
+            // The others start only after this failure is known.
+            return http("500 Internal Server Error", "{}");
+        }
+        thread::sleep(Duration::from_millis(100));
+        http("200 OK", &model_text("완료"))
+    });
+    let ui = Ui::start(cli(), "local");
+    let revision = register(&ui, &mock);
+    let reply = ui.post(
+        "/api/agents",
+        json!({"model":"m","tasks":["fail","2","3","4","5","6"],"keyRevision":revision}),
+    );
+    let results = reply.json()["results"].as_array().unwrap().clone();
+    assert!(results[0]["error"].is_string());
+    for result in &results[1..] {
+        assert_eq!(result["reply"], "완료", "{}", reply.text());
+    }
+    assert_eq!(ui.get("/api/load").json()["servers"][0]["cooldown"], true);
+    for model in ["m", "@vibdle-auto"] {
+        ui.post(
+            "/api/chat",
+            json!({"model":model,"prompt":"다음 질문","history":[],"keyRevision":revision}),
+        )
+        .assert_success();
+    }
+}
+
+#[test]
+fn a_server_too_busy_to_list_its_models_still_receives_questions() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let slow = Arc::new(AtomicBool::new(true));
+    let listings = Arc::new(AtomicUsize::new(0));
+    let (busy, count) = (slow.clone(), listings.clone());
+    let mock = Mock::new(move |request| {
+        if request.line.contains("/models ") {
+            count.fetch_add(1, Ordering::SeqCst);
+            if busy.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_secs(if cfg!(windows) { 7 } else { 4 }));
+            }
+            return listing("m");
+        }
+        if request.line.contains("/metrics ") {
+            return http("404 Not Found", "{}");
+        }
+        assert_eq!(request.json()["model"], "m");
+        http("200 OK", &model_text("완료"))
+    });
+    let ui = Ui::start(cli(), "local");
+    let revision = register(&ui, &mock);
+    let ask = |model: &str| {
+        let reply = ui.post(
+            "/api/chat",
+            json!({"model":model,"prompt":"다음 질문","history":[],"keyRevision":revision}),
+        );
+        assert_eq!(reply.json()["reply"], "완료", "{}", reply.text());
+    };
+    ask("m");
+    // The next questions do not wait for the listing again.
+    let before = listings.load(Ordering::SeqCst);
+    let start = Instant::now();
+    ask("m");
+    ask("@vibdle-auto");
+    assert!(start.elapsed() < Duration::from_secs(1));
+    assert_eq!(listings.load(Ordering::SeqCst), before);
+    // Checking the servers by hand measures them again.
+    slow.store(false, Ordering::SeqCst);
+    assert_eq!(ui.get("/api/servers").json()["servers"][0]["online"], true);
+    ask("m");
+}
+
+// Starts Vibdle with files already in its settings folder.
+fn with_files(mock: &Mock, files: &[(&str, String)]) -> (Ui, std::path::PathBuf) {
+    let mut command = cli();
+    command.env("VIBDLE_LOCAL_BASE_URL", mock.url());
+    let root = command
+        .get_envs()
+        .find_map(|(key, value)| (key == "VIBDLE_CONFIG_DIR").then_some(value?.to_owned()))
+        .unwrap();
+    let dir = std::path::PathBuf::from(root).join("local");
+    std::fs::create_dir_all(&dir).unwrap();
+    for (name, text) in files {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
+    (Ui::start(command, "local"), dir)
+}
+fn answering(text: &'static str) -> Mock {
+    Mock::new(move |request| {
+        if request.line.contains("/models ") {
+            listing("m")
+        } else {
+            http("200 OK", &model_text(text))
+        }
+    })
+}
+fn work(ui: &Ui, prompt: &str) -> Vec<Value> {
+    let reply = ui.post(
+        "/api/work",
+        json!({"model":"m","prompt":prompt,"history":[]}),
+    );
+    reply
+        .text()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn broken_extension_files_do_not_block_other_work() {
+    let mock = answering("간단한 답변");
+    for (name, text) in [
+        ("mcp.json", "{broken"),
+        ("mcp.json", r#"{"servers":{}}"#),
+        ("extensions-v1.json", "{broken"),
+        (
+            "extensions-v1.json",
+            r#"{"revision":1,"entries":{},"later":1}"#,
+        ),
+    ] {
+        let (ui, dir) = with_files(&mock, &[(name, text.into())]);
+        let frames = work(&ui, "인사말을 써 줘");
+        assert_eq!(
+            frames.last().unwrap()["result"]["reply"],
+            "간단한 답변",
+            "{frames:?}"
+        );
+        let warnings = frames
+            .iter()
+            .find(|f| f["warnings"].is_array())
+            .unwrap()
+            .to_string();
+        let path = json!(dir.join(name)).to_string();
+        assert!(
+            warnings.contains(path.trim_matches('"')) && warnings.contains("파일을 고"),
+            "{warnings}"
+        );
+        // The list and the built-in tool stay available.
+        let info = ui.get("/api/extensions");
+        info.assert_success();
+        assert_eq!(info.json()["tools"][0]["id"], "stats.summary");
+        let view = ui.get(MANAGE);
+        view.assert_success();
+        assert_eq!(view.json()["settingsError"].is_string(), name != "mcp.json");
+        // A new entry can be saved. The unreadable original is kept.
+        let skill = json!({"id":"daily","kind":"skill","mode":"auto","source":"---\nname: daily\ndescription: 일일 보고\n---\n본문"});
+        ui.post(MANAGE, json!({"action":"add","revision":0,"entry":skill}))
+            .assert_success();
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|file| std::fs::read_to_string(file.unwrap().path()).ok())
+            .filter(|saved| saved == text)
+            .count();
+        assert_eq!(kept, 1);
+        assert!(ui.get(MANAGE).json()["entries"]["daily"].is_object());
+    }
+}
+
+#[test]
+fn each_server_in_mcp_json_is_read_by_itself() {
+    let mock = answering("답변");
+    let program = env!("CARGO_BIN_EXE_vibdle");
+    let good =
+        json!({"type":"stdio","command":program,"args":["mcp-stats"],"allowedTools":["summary"]});
+    let mut off = good.clone();
+    off["disabled"] = json!(true);
+    let config = json!({"mcpServers":{"good":good,"off":off,
+        "unknown":{"command":program,"allowedTools":["summary"],"autoApprove":[]},
+        "open":{"command":program},
+        "remote":{"type":"http","url":"http://127.0.0.1:9/mcp","allowedTools":["x"]}}});
+    let (ui, _) = with_files(&mock, &[("mcp.json", config.to_string())]);
+    let info = ui.get("/api/extensions").json();
+    let ids: Vec<_> = info["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["id"].clone())
+        .collect();
+    assert_eq!(json!(ids), json!(["good.summary", "stats.summary"]));
+    let warnings = info["warnings"].to_string();
+    for part in ["autoApprove", "allowedTools에", "원격 서버는"] {
+        assert!(warnings.contains(part), "{warnings}");
+    }
+    assert_eq!(info["warnings"].as_array().unwrap().len(), 3);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_tool_server_that_does_not_start_holds_up_one_request_at_most() {
+    let mock = answering("답변");
+    let entry = |id: &str, mode: &str| {
+        json!({"id":id,"kind":"mcp","mode":mode,"confirm":false,"allowedTools":["run"],
+            "server":{"transport":"stdio","command":"/bin/sh","args":["-c","sleep 60"]}})
+    };
+    let store = |id: &str, mode: &str| {
+        let entries = json!({"revision":1,"entries":{id:entry(id, mode)}});
+        [("extensions-v1.json", entries.to_string())]
+    };
+    // A server for direct use only is not started for other requests.
+    let (ui, _) = with_files(&mock, &store("hidden", "manual"));
+    let start = Instant::now();
+    let frames = work(&ui, "인사말을 써 줘");
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(frames.iter().all(|f| f["warnings"].is_null()), "{frames:?}");
+    drop(ui);
+
+    let (ui, _) = with_files(&mock, &store("slow", "auto"));
+    let start = Instant::now();
+    let frames = work(&ui, "인사말을 써 줘");
+    assert!(start.elapsed() < Duration::from_secs(9));
+    assert_eq!(frames.last().unwrap()["result"]["reply"], "답변");
+    let start = Instant::now();
+    let frames = work(&ui, "인사말을 써 줘");
+    assert!(start.elapsed() < Duration::from_secs(3));
+    let shown = json!(frames).to_string();
+    assert!(shown.contains("@slow.도구이름"), "{shown}");
+}
+
+#[test]
+fn remote_mcp_skips_empty_events_and_ends_its_session() {
+    let (seen, methods) = mpsc::channel();
+    let mock = Mock::new(move |request| {
+        let verb = request.line.split(' ').next().unwrap().to_owned();
+        if verb == "DELETE" {
+            seen.send(request.headers["mcp-session-id"].clone())
+                .unwrap();
+            return http("200 OK", "");
+        }
+        let message = request.json();
+        let result = match message["method"].as_str().unwrap() {
+            "initialize" => json!({"capabilities":{"tools":{}},"protocolVersion":"2025-11-25"}),
+            "tools/list" => json!({"tools":[{"name":"search","inputSchema":{"type":"object"}}]}),
+            _ => return http("202 Accepted", ""),
+        };
+        let reply = json!({"jsonrpc":"2.0","id":message["id"],"result":result});
+        // A server that supports resuming first sends an ID with empty data.
+        let body = format!("id: 1\ndata:\n\nid: 2\ndata: \n\nid: 3\ndata: {reply}\n\n");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nMcp-Session-Id: s1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let ui = Ui::start(cli(), "local");
+    let server =
+        json!({"transport":"http","endpoint":{"url":format!("http://{}/mcp", mock.address)}});
+    let found = ui.post(MANAGE, json!({"action":"discover","server":server}));
+    found.assert_success();
+    assert_eq!(found.json()["tools"][0]["name"], "search");
+    assert_eq!(methods.recv_timeout(TIMEOUT).unwrap(), "s1");
+}
+
+#[test]
+fn reasoning_without_an_opening_tag_does_not_break_a_plan() {
+    let mock = Mock::new(|request| {
+        if request.line.contains("/models ") {
+            return listing("m");
+        }
+        let body = request.json();
+        let plan = json!({"tasks":[{"task":"합계 계산"},{"task":"평균 계산"}]});
+        let text = if body["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("\"tasks\"")
+        {
+            format!("작업을 나눠야 한다.\n</think>\n\n{plan}")
+        } else {
+            "비공개 추론\n</think>\n\n최종 답변".to_owned()
+        };
+        http("200 OK", &model_text(&text))
+    });
+    let (ui, _) = with_files(&mock, &[]);
+    let frames = work(&ui, "합계와 평균을 나눠서 계산해 줘");
+    let shown = json!(frames).to_string();
+    assert_eq!(
+        frames.last().unwrap()["result"]["reply"],
+        "최종 답변",
+        "{shown}"
+    );
+    assert!(
+        !shown.contains("비공개") && !shown.contains("think>"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn failures_before_an_answer_name_their_cause() {
+    let mock = Mock::new(|request| {
+        if request.line.contains("/models ") {
+            return listing("m");
+        }
+        let text = request.json()["messages"].to_string();
+        if text.contains("끊김") {
+            return "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n".into();
+        }
+        if text.contains("빈답") {
+            return http("200 OK", &model_text(""));
+        }
+        let limit = request.json()["max_tokens"].as_u64().unwrap();
+        if limit > 4096 {
+            let error = json!({"error":{"message":format!("max_tokens is too large: {limit}. This model supports at most 4096 completion tokens, whereas you provided {limit}.")}});
+            return http("400 Bad Request", &error.to_string());
+        }
+        http("200 OK", &model_text("완료"))
+    });
+    let (ui, _) = with_files(&mock, &[]);
+    let ask = |prompt: &str| {
+        ui.post(
+            "/api/chat",
+            json!({"model":"m","prompt":prompt,"history":[]}),
+        )
+        .json()
+    };
+    let lost = ask("끊김");
+    assert_eq!(lost["error"], "모델 응답 연결이 끊어졌습니다.");
+    assert_eq!(lost["errorKind"], "connection");
+    assert_eq!(ask("빈답")["errorKind"], "empty");
+    assert_eq!(ask("질문")["reply"], "완료");
+}
+
+#[test]
+fn model_requests_never_use_a_system_proxy() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let count = Arc::new(AtomicUsize::new(0));
+    let seen = count.clone();
+    let proxy = Mock::new(move |_| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        http("502 Bad Gateway", "{}")
+    });
+    let mock = answering("답변");
+    let mut command = cli();
+    command.env("VIBDLE_LOCAL_BASE_URL", mock.url());
+    for name in ["HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"] {
+        command.env(name, format!("http://{}", proxy.address));
+    }
+    command.env_remove("NO_PROXY").env_remove("no_proxy");
+    let ui = Ui::start(command, "local");
+    let reply = ui.post(
+        "/api/chat",
+        json!({"model":"m","prompt":"질문","history":[]}),
+    );
+    assert_eq!(reply.json()["reply"], "답변", "{}", reply.text());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_full_store_refuses_new_records_and_keeps_the_old_ones() {
+    let mock = answering("답변");
+    let entry = json!({"kind":"chat","prompt":"q","reply":"가".repeat(2_500_000)});
+    let chat = |id: usize| json!({"id":format!("c{id}"),"title":"t","entries":[entry]});
+    let chats: Vec<_> = (0..4)
+        .map(|i| json!({"version":1,"chat":chat(i)}))
+        .collect();
+    let archive = json!({"activeId":null,"chats":chats}).to_string();
+    assert!(archive.len() < 32 * 1024 * 1024 && archive.len() > 29_000_000);
+    let text = "a".repeat(60_000);
+    let items: Vec<_> = (0..279)
+        .map(|i| {
+            json!({"id":format!("i{i}"),"version":1,"record":
+                {"kind":"memo","date":"2026-01-01","time":"","text":format!("{i} {text}")}})
+        })
+        .collect();
+    let personal = json!(items).to_string();
+    assert!(personal.len() < 16 * 1024 * 1024 && personal.len() > 16_700_000);
+    let (ui, dir) = with_files(
+        &mock,
+        &[
+            ("conversations-v1.json", archive.clone()),
+            ("personal-v1.json", personal.clone()),
+        ],
+    );
+    let full = ui.post(
+        "/api/conversations",
+        json!({"op":"save","version":0,"activate":true,"chat":chat(9)}),
+    );
+    full.assert_error(413);
+    let record = json!({"kind":"memo","date":"2026-01-02","time":"","text":"b".repeat(60_000)});
+    let full = ui.post("/api/personal", json!({"op":"add","record":record}));
+    full.assert_error(400);
+    assert!(full.text().contains("16MB"));
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert!(read("conversations-v1.json") == archive);
+    assert!(read("personal-v1.json") == personal);
+    // Another running copy is saving at this moment.
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("personal-v1.lock"))
+        .unwrap();
+    lock.lock().unwrap();
+    let small = json!({"kind":"memo","date":"2026-01-02","time":"","text":"b"});
+    let busy = ui.post("/api/personal", json!({"op":"add","record":small}));
+    busy.assert_error(409);
+    lock.unlock().unwrap();
+    ui.post("/api/personal", json!({"op":"add","record":small}))
+        .assert_success();
+}
+
+// The file vault exists only in debug builds and holds only synthetic keys.
+#[cfg(all(feature = "cloud", debug_assertions))]
+#[test]
+fn saved_keys_survive_a_restart_and_failures_change_nothing() {
+    let dir = std::env::temp_dir().join(format!("vibdle-keys-{}", getrandom::u64().unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let start = |storage: &str| {
+        let mut command = cli();
+        command
+            .env("VIBDLE_CONFIG_DIR", &dir)
+            .env("VIBDLE_KEY_STORAGE", storage);
+        Ui::start(command, "api")
+    };
+    let set = |ui: &Ui, body: Value| ui.post("/api/key", body);
+    let source = |ui: &Ui| ui.get("/api/status").json()["providers"][1]["source"].clone();
+    let ui = start("test-file");
+    let saved = set(&ui, json!({"provider":"openai","key":"dummy-one"}));
+    saved.assert_success();
+    assert!(!saved.text().contains("dummy-one"));
+    drop(ui);
+    let ui = start("test-file");
+    assert_eq!(source(&ui), "saved");
+    assert_eq!(ui.get("/api/status").json()["keyConfigured"], true);
+    // A temporary key would silently lose to the saved one at the next start.
+    let temporary = set(
+        &ui,
+        json!({"provider":"openai","key":"dummy-two","remember":false}),
+    );
+    temporary.assert_error(400);
+    assert!(temporary.text().contains("먼저 지워"));
+    // The store fails. Nothing on screen may claim that the key changed.
+    let file = dir.join("test-keys.json");
+    let before = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, "locked").unwrap();
+    let revision = ui.get("/api/status").json()["keyRevision"].clone();
+    for key in ["dummy-three", ""] {
+        set(&ui, json!({"provider":"openai","key":key})).assert_error(503);
+    }
+    let status = ui.get("/api/status").json();
+    assert_eq!(status["keyRevision"], revision);
+    assert_eq!(status["keyConfigured"], true);
+    drop(ui);
+    let ui = start("test-file");
+    assert_eq!(
+        ui.get("/api/status").json()["providers"][1]["readFailed"],
+        true
+    );
+    std::fs::write(&file, before).unwrap();
+    drop(ui);
+    // The key is stored, but the last choice cannot be written.
+    let ui = start("test-file");
+    let choice = dir.join("openrouter/cloud-selection-v1.json");
+    std::fs::remove_file(&choice).unwrap();
+    std::fs::create_dir(&choice).unwrap();
+    let changed = set(&ui, json!({"provider":"anthropic","key":"dummy-four"}));
+    changed.assert_success();
+    assert!(changed.json()["selectionError"].is_string());
+    std::fs::remove_dir(&choice).unwrap();
+    set(&ui, json!({"provider":"openai","key":""})).assert_success();
+    drop(ui);
+    let ui = start("test-file");
+    assert!(source(&ui).is_null());
+    drop(ui);
+    // Without a store, a request to remember the key is refused.
+    let ui = start("memory");
+    set(
+        &ui,
+        json!({"provider":"openai","key":"dummy-five","remember":true}),
+    )
+    .assert_error(503);
+    assert_eq!(ui.get("/api/status").json()["keyConfigured"], false);
     drop(ui);
     std::fs::remove_dir_all(dir).unwrap();
 }

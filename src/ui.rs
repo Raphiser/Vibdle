@@ -421,7 +421,7 @@ fn validate_model(model: &str) -> Result<()> {
 }
 
 const APPROVAL_WAIT: Duration = Duration::from_secs(120);
-const APPROVAL_EXTENSIONS: usize = 4;
+const APPROVAL_EXTENSIONS: usize = 10;
 
 // Silence is never consent: an expired, closed or cancelled request runs nothing.
 fn decision(
@@ -451,6 +451,8 @@ fn decision(
 fn an_unanswered_approval_expires_without_consent() {
     use std::sync::mpsc::channel;
     assert_eq!(APPROVAL_WAIT, Duration::from_secs(120));
+    // At least ten extensions, as WCAG 2.2.1 asks for.
+    assert_eq!(APPROVAL_EXTENSIONS, 10);
     let short = Duration::from_millis(40);
     let (tx, rx) = channel();
     let error = decision(&rx, short, &|| Ok(())).unwrap_err();
@@ -459,11 +461,23 @@ fn an_unanswered_approval_expires_without_consent() {
     assert_eq!(stopped.unwrap_err(), "중단");
     tx.send(Some(false)).unwrap();
     assert_eq!(decision(&rx, short, &|| Ok(())), Ok(false));
-    // More time is granted a limited number of times and is not consent.
+    // More time is granted a limited number of times and is not consent. Each
+    // request comes within the wait, and still the last ones change nothing.
     let started = Instant::now();
-    (0..9).for_each(|_| tx.send(None).unwrap());
-    assert!(decision(&rx, short, &|| Ok(())).is_err());
-    assert!(started.elapsed() < Duration::from_secs(1));
+    let wait = Duration::from_millis(400);
+    let asking = tx.clone();
+    let person = thread::spawn(move || {
+        for _ in 0..40 {
+            thread::sleep(Duration::from_millis(100));
+            let _ = asking.send(None);
+        }
+    });
+    assert!(decision(&rx, wait, &|| Ok(())).is_err());
+    // Ten requests take about one second. After them only one wait is left.
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() > Duration::from_millis(1000));
+    person.join().unwrap();
+    while rx.try_recv().is_ok() {}
     let later = tx.clone();
     thread::spawn(move || {
         // Wide margins, because a busy CI machine wakes threads late.
@@ -743,7 +757,7 @@ impl Server {
             }
             (Method::Get, "/api/extensions") => {
                 let _slot = self.upstream_slot()?;
-                Registry::load(&self.name, &|| Ok(()))
+                Registry::load(&self.name, None, &|| Ok(()))
                     .map_err(upstream_error)?
                     .info()
             }
@@ -1051,7 +1065,7 @@ impl Server {
                 && mode != work::Mode::Basic
                 && assignment.settings.mode.main() == work::Mode::Basic
                 && (crate::extensions::tagged(&prompt).next().is_some()
-                    || crate::extensions::managed::has_auto(&self.name).map_err(upstream_error)?))
+                    || crate::extensions::managed::has_auto(&self.name)))
         {
             assignment.settings.mode = mode.into();
             if dispatch.automatic()
