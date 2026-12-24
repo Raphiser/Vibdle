@@ -5,12 +5,14 @@
 ## 현재 상태 (2026-12-25)
 
 - 공개 버전은 [`v0.1.2-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.2-beta)(`df5e3e9`)다.
-- 로컬 브랜치 `claude/fix-expert-review`에 네 관점 재점검의 수정이 있다. `claude/approval-test-timing`의 미푸시 커밋도 포함한다. 푸시와 릴리스는 하지 않았다.
-- Node, Rust 두 프로필, clippy, 두 빌드, 패키징 테스트, CLI, 설치본, 브라우저 검사 9개가 통과했다. 검토 규칙은 36이다. 실모델 품질, 실제 키 저장소, Windows·Linux 실기기, Safari·Firefox, `release-public.sh`, GitHub 검사는 확인하지 않았다.
+- `main`은 `a48b8da`다. 네 관점 재점검의 수정이 [PR 2](https://github.com/Raphiser/Vibdle/pull/2)로 병합됐다. 이 수정은 아직 릴리스하지 않았다.
+- PR의 GitHub 검사는 모두 통과했다. 같은 내용을 병합한 뒤 `main`에서 다시 돈 검사는 Windows Local 설치본 작업이 실패했다. 아래 미해결 이슈를 본다.
+- 검토 규칙은 36이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox, `release-public.sh`는 확인하지 않았다.
 - `backup/ui-before-merge-2026-12-23` 브랜치는 이전 화면 수정의 보관본이다. 합칠 필요는 없다.
 
 ## 미해결 이슈
 
+- Windows Local 설치본 검사가 `main`에서 한 번 실패했다([실행 기록](https://github.com/Raphiser/Vibdle/actions/runs/51685618845)). `tests/installed-browser.cjs`에서 `PersonalLanguage is not defined`와 `personalAssistant is not defined`가 났다. 화면이 `personal-language.js`를 불러오지 못한 것으로 보인다. 같은 내용의 PR 검사는 통과했으므로 간헐적 실패로 추정하지만 원인은 모른다. 다음에는 이 테스트에 `requestfailed`와 응답 상태 기록을 추가하고, `src/ui.rs`의 연결 수락과 `src/ui/http.rs`의 응답 종료를 Windows에서 반복 확인한다.
 - Windows에서 중단하면 직접 시작한 MCP 프로세스만 종료한다. 그 프로세스가 만든 하위 프로세스까지 정리하려면 Job Object가 필요하다.
 - 앱 서명과 공증이 없어 첫 실행이 막힐 수 있다. 안내서에 여는 방법을 적었다.
 - 새 버전이 저장한 대화 파일에는 저장 시각(`updated`)이 있다. 이전 버전은 이 파일을 읽지 못할 수 있다.
@@ -28,6 +30,14 @@
 - (없음)
 
 ## 변경 로그
+
+### 2026-12-25 · Claude · PR 2 병합 상태 반영
+
+- 사용자 요청에 따라 `claude/fix-expert-review`를 푸시하고, PR 검사가 통과한 뒤 `main`에 병합했다. 이 문서도 병합된 상태로 고쳤다.
+- 추가한 macOS CI의 Node·CLI·브라우저 검사는 PR과 `main`에서 모두 통과했다.
+- 병합 후 `main` 검사에서 Windows Local 설치본 작업이 실패했다. 로그만 확인했고 재실행이나 코드 수정은 하지 않았다.
+- 문서만 바꿔 테스트는 실행하지 않았다. 실모델 호출은 하지 않았다.
+- 다음 담당자는 사용자다. 실패한 작업의 재실행과 원인 조사 여부를 정한다. 새로 맡긴 일은 없다.
 
 ### 2026-12-25 · Claude · 네 관점 재점검의 지적 수정
 
