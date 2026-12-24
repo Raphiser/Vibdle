@@ -196,7 +196,7 @@ main {
   padding: 20px 20px 16px;
 }
 #shell:not(.technical) .composer:focus-within {
-  border-color: var(--accent-line);
+  border-color: var(--focus);
   box-shadow:
     0 0 0 3px var(--accent-tint),
     0 6px 27px var(--shadow);
@@ -731,6 +731,16 @@ main:not(.at-home) :is(#examples, #walk) {
   .top #title {
     display: none;
   }
+  .top .connection {
+    min-width: 0;
+    flex-shrink: 1;
+  }
+  .top .provider-name {
+    display: none;
+  }
+  .top :is(.icon, #topNew, .openleft) {
+    flex: none;
+  }
   .top .icon,
   .top #topNew,
   .top-recent {
@@ -900,4 +910,35 @@ main:not(.at-home) :is(#examples, #walk) {
   .actions #guideJump span {
     display: none;
   }
+}
+
+/* At 400% zoom a laptop leaves about 190 to 260px of height. Let the whole page
+   scroll there instead of squeezing the conversation between fixed bars. */
+@media (max-height: 400px) {
+  #shell,
+  #shell > main {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+  #shell > main #scroll {
+    flex: 1 0 auto;
+    overflow: visible;
+  }
+  #shell #prompt {
+    max-height: 96px;
+  }
+  #shell .foot {
+    padding: 2px 0;
+  }
+}
+
+.save-format {
+  align-self: center;
+  color: var(--dim);
+  font-size: 12.5px;
+}
+.ext-confirm button.danger {
+  color: var(--surface);
+  background: var(--error);
 }

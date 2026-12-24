@@ -14,7 +14,7 @@ const { launch } = require('./launch.cjs');
 
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'vibdle-access-'));
 const calls = [];
-let slow = 0, status = 200;
+let slow = 0, status = 200, broken = true;
 const server = http.createServer(async (req, res) => {
   const json = data => { res.statusCode = status; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(data)); };
   if (req.method === 'GET') return json({ data: ['demo', 'demo-b', 'other'].map(id => ({ id, max_model_len: 32768, max_completion_tokens: 2048 })) });
@@ -22,6 +22,7 @@ const server = http.createServer(async (req, res) => {
   for await (const part of req) raw += part;
   const prompt = String(JSON.parse(raw).messages.at(-1).content);
   calls.push(prompt);
+  if (broken && prompt === '고장 작업') { res.statusCode = 400; return res.end('{"error":{"message":"refused"}}'); }
   if (slow) await new Promise(done => setTimeout(done, slow));
   json({ choices: [{ message: { content: prompt.includes('긴 글') ? '줄입니다.\n\n'.repeat(80) : '**회의 안내**\n\n금요일 오후 3시에 모입니다.' }, finish_reason: 'stop' }] });
 });
@@ -113,6 +114,98 @@ const server = http.createServer(async (req, res) => {
       assert.equal(await page.evaluate(() => attachedFiles().length), 6);
       await page.evaluate(() => { closeDialog(); attachmentsByChat.clear(); renderFiles(); });
     });
+    await group('긴 답변 뒤에도 화면 전체가 밀리지 않는다', async () => {
+      await fresh();
+      await page.evaluate(() => { guideSize = 3; });
+      await send('긴 글을 써 줘.');
+      await page.locator('.guide').last().waitFor();
+      await page.locator('.guide button').last().focus();
+      const top = () => page.evaluate(() => [document.scrollingElement.scrollTop, document.querySelector('.top').getBoundingClientRect().top]);
+      assert.deepEqual(await top(), [0, 0]);
+      assert.equal(await page.evaluate(() => document.scrollingElement.scrollHeight), 800);
+    });
+    await group('400% 확대처럼 낮은 창에서는 페이지 전체를 스크롤한다', async () => {
+      await page.setViewportSize({ width: 320, height: 256 });
+      const size = await page.evaluate(() => ({ chat: $('scroll').clientHeight, page: document.scrollingElement.scrollHeight, wide: document.documentElement.scrollWidth }));
+      assert.ok(size.chat > 256 && size.page > size.chat, JSON.stringify(size));
+      assert.equal(size.wide, 320);
+      await page.setViewportSize({ width: 390, height: 844 });
+      const cut = await page.evaluate(() => Array.from(document.querySelectorAll('.top button')).filter(b => b.checkVisibility() && b.getBoundingClientRect().right > innerWidth).length);
+      assert.equal(cut, 0);
+      await page.setViewportSize({ width: 1280, height: 800 });
+    });
+    await group('패널과 최근 대화를 누른 뒤에도 초점이 남는다', async () => {
+      await page.getByRole('button', { name: '작업 진행 상황 열기' }).click();
+      assert.notEqual((await active()).tag, 'BODY');
+      await page.getByRole('button', { name: '패널 닫기' }).click();
+      assert.notEqual((await active()).tag, 'BODY');
+      if (await page.locator('#recent button').first().isVisible()) {
+        await page.locator('#recent button').first().click();
+        assert.notEqual((await active()).tag, 'BODY');
+      }
+    });
+    await group('작성 중인 양식은 확인한 뒤에만 버린다', async () => {
+      await fresh();
+      await page.evaluate(() => showTemplates());
+      await page.getByRole('button', { name: '새 양식 만들기' }).click();
+      // Nothing typed yet: leave without a question.
+      await page.getByRole('button', { name: '돌아가기' }).click();
+      await page.getByRole('button', { name: '새 양식 만들기' }).click();
+      await page.locator('#content input').fill('작성 중');
+      const ask = page.getByRole('dialog', { name: '작성한 내용을 버릴까요?' });
+      for (const leave of [() => page.keyboard.press('Escape'), () => page.locator('#modal [data-do=close]').click(), () => page.getByRole('button', { name: '돌아가기' }).click()]) {
+        await leave();
+        await ask.getByRole('button', { name: '취소' }).click();
+        await page.waitForFunction(() => !leaving);
+        assert.equal(await page.locator('#content input').inputValue(), '작성 중');
+      }
+      for (let i = 0; i < 3; i++) {
+        await page.keyboard.press('Escape');
+        await ask.waitFor();
+        await page.keyboard.press('Escape');
+        await page.waitForFunction(() => !leaving);
+        assert.equal(await page.locator('#content input').inputValue(), '작성 중', 'Esc만 눌러도 내용은 남는다');
+      }
+      await page.keyboard.press('Escape');
+      await ask.getByRole('button', { name: '버리기' }).click();
+      await page.locator('#modal').waitFor({ state: 'hidden' });
+    });
+    await group('표를 복사해 붙이면 글자로, 그림만 있으면 첨부로 넣는다', async () => {
+      await fresh();
+      const paste = (text, names) => page.evaluate(([text, names]) => {
+        const data = new DataTransfer();
+        if (text) data.setData('text/plain', text);
+        for (const name of names) data.items.add(new File([new Uint8Array(4)], name, { type: 'image/png' }));
+        const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+        $('prompt').dispatchEvent(event);
+        return event.defaultPrevented;
+      }, [text, names]);
+      assert.equal(await paste('품목\t수량\n볼펜\t120', ['image.png']), false);
+      assert.equal(await paste('', ['image.png']), true);
+      assert.equal(await paste('사진.png', ['사진.png']), true, '파일 이름만 있는 복사는 첨부로 다룬다');
+      await page.waitForFunction(() => !fileBusy);
+      await page.evaluate(() => { closeDialog(); attachmentsByChat.clear(); renderFiles(); });
+    });
+    await group('파일을 읽는 동안 더 올린 파일도 버리지 않는다', async () => {
+      await page.evaluate(() => Promise.all(['가', '나', '다'].map(n => attachFiles([new File(['내용 ' + n], n + '.txt')]))));
+      await page.waitForFunction(() => !fileBusy);
+      assert.deepEqual(await page.evaluate(() => attachedFiles().map(f => f.name)), ['가.txt', '나.txt', '다.txt']);
+      await page.evaluate(() => { attachmentsByChat.clear(); renderFiles(); });
+    });
+    await group('나눠 실행한 작업의 실패를 알리고 실패한 작업만 다시 보낸다', async () => {
+      await fresh();
+      await page.evaluate(() => { selectMode('agents'); guideSize = 3; });
+      await send('첫 작업\n고장 작업');
+      assert.match(await page.locator('#announce').textContent(), /2개 중 1개를 마쳤어요/);
+      assert.match(await page.locator('.response').last().innerText(), /2개 중 1개 완료 · 1개 확인 필요/);
+      const before = calls.length;
+      broken = false;
+      await page.getByRole('button', { name: '실패한 작업만 다시 실행' }).click();
+      await page.waitForFunction(() => activeChat().entries.length === 2);
+      await idle();
+      assert.deepEqual(calls.slice(before).filter(c => /작업$/.test(c)), ['고장 작업']);
+      broken = true;
+    });
     await group('PDF는 150쪽까지만 읽는다', async () => {
       const pdf = pages => {
         const objects = ['<</Type/Catalog/Pages 2 0 R>>', '<</Type/Pages/Count ' + pages + '/Kids[' + Array(pages).fill('3 0 R').join(' ') + ']>>',
@@ -125,7 +218,7 @@ const server = http.createServer(async (req, res) => {
           'trailer<</Size 6/Root 1 0 R>>\nstartxref\n' + xref + '\n%%EOF';
       };
       const read = pages => page.evaluate(async source => {
-        try { return await pdfText(new TextEncoder().encode(source).buffer); } catch (e) { return e.message; }
+        try { return (await pdfText(new TextEncoder().encode(source).buffer)).text; } catch (e) { return e.message; }
       }, pdf(pages));
       assert.match(await read(150), /\[150쪽\]\nPage$/);
       assert.match(await read(151), /150쪽 이내로/);
@@ -185,6 +278,19 @@ const server = http.createServer(async (req, res) => {
       await page.evaluate(() => { document.querySelector('.type-size').click(); openDialog('시험', [element('p', '본문')]); });
       assert.ok(await page.locator('#content p').evaluate(n => parseFloat(getComputedStyle(n).fontSize)) >= 18);
       await page.evaluate(() => { closeDialog(); document.querySelector('.type-size').click(); });
+    });
+    await group('앱이 꺼지면 어느 화면에서든 꺼졌다고 알린다', async () => {
+      await fresh();
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+      await page.evaluate(() => showTemplates());
+      await page.locator('#modal', { hasText: 'Vibdle이 꺼져 있어 불러오지 못했어요' }).waitFor();
+      await page.waitForFunction(() => connectionState() === 'engine');
+      assert.match(await page.locator('#connection').textContent(), /앱 연결 필요/);
+      await page.evaluate(() => { closeDialog(); document.querySelector('.personal-link').click(); });
+      await page.locator('#personalNote', { hasText: '기록은 그대로 있어요' }).waitFor();
+      assert.doesNotMatch(await page.locator('#personalNote').textContent(), /백업을 복원/);
     });
     assert.deepEqual(errors, []);
   } finally {

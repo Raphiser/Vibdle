@@ -378,6 +378,7 @@ async function app(profile, saved, multiple = false) {
     env: {
       PATH: process.env.PATH,
       HOME: folder,
+      TMPDIR: folder,
       VIBDLE_KEY_STORAGE: 'memory',
       VIBDLE_CONFIG_DIR: folder,
       VIBDLE_AUTO_DIAGNOSE: '0',
@@ -477,7 +478,8 @@ async function check() {
   await click('표 복사');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), '준비물\t담당\n매출표\t영업팀');
   await click('본문 복사');
-  assert.match(await page.evaluate(() => navigator.clipboard.readText()), /^회의 안내/);
+  await page.waitForFunction(async () => (await navigator.clipboard.readText()).startsWith('회의 안내'));
+  assert.deepEqual(await page.evaluate(async () => (await navigator.clipboard.read())[0].types), ['text/plain', 'text/html']);
   const download = page.waitForEvent('download');
   await click('저장');
   assert.match((await download).suggestedFilename(), /^Vibdle_AI생성_.+\.md$/);
@@ -524,15 +526,15 @@ async function check() {
   await page.reload();
   await visible('#connectionDot[data-state=ready]');
   await click('업무 양식');
-  await click('편집');
+  await page.getByRole('button', { name: '편집 · 담당자 확인' }).click();
   await q('#content input').fill('담당자 확인 수정');
   await click('양식 저장');
   await click('담당자 확인 수정');
   assert.match(await q('#prompt').inputValue(), /담당자를 정리/);
   await click('업무 양식');
-  await click('삭제');
+  await page.getByRole('button', { name: '삭제 · 담당자 확인 수정' }).click();
   await q('.ext-confirm').getByText('삭제', { exact: true }).click();
-  await btn('삭제').waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: /^삭제 ·/ }).waitFor({ state: 'hidden' });
   await page.keyboard.press('Escape');
   ok('고급 설정 전환, 양식 저장·복원·편집·삭제');
   const reverse = await app('local', 'work');

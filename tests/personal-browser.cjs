@@ -18,6 +18,7 @@ async function run(browser, profile, test) {
     env: {
       PATH: process.env.PATH,
       HOME: root,
+      TMPDIR: root,
       VIBDLE_KEY_STORAGE: 'memory',
       VIBDLE_CONFIG_DIR: root,
       VIBDLE_LOCAL_BASE_URL: 'http://127.0.0.1:0/v1',
@@ -119,6 +120,10 @@ async function run(browser, profile, test) {
         await list.locator('.personal-card').nth(2).waitFor();
         assert.equal(await list.locator('.personal-card').count(), 3);
         await p.getByRole('searchbox').fill('서랍');
+        await list.getByRole('button', { name: /^삭제 · .*서랍/ }).click();
+        await p.locator('#modal').getByRole('button', { name: '취소', exact: true }).click();
+        await list.locator('.personal-card').first().waitFor();
+        assert.equal(await p.getByRole('searchbox').inputValue(), '서랍', '취소하면 찾던 기록함으로 돌아간다');
         await list.getByRole('button', { name: '수정' }).click();
         await p.locator('.personal-editor textarea').fill('열쇠는 신발장 위에 있음');
         await p.locator('.personal-editor button').click();

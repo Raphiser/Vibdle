@@ -90,6 +90,13 @@ function localButton(name, fn, glyph, className = '') {
   return b;
 }
 
+// Say which row a repeated button belongs to.
+function named(label, subject, fn, glyph, className) {
+  const b = localButton(label, fn, glyph, className);
+  b.setAttribute('aria-label', label + ' · ' + subject);
+  return b;
+}
+
 function promptText(value) {
   $('prompt').value = value;
   $('prompt').dispatchEvent(new Event('input'));
@@ -234,6 +241,7 @@ function renderWorkspace() {
     engine: ['앱과 연결이 끊겼어요', 'Vibdle이 종료됐을 수 있어요. 다시 실행하면 새 탭이 열려요. 작성 중인 글은 먼저 복사해 두세요.', '앱 연결 필요'],
     checking: ['연결을 확인하고 있어요', '먼저 질문을 작성해 두셔도 좋아요.', '연결 확인 중'],
     connect: ['API 연결을 확인하세요', profile + '에 연결하기 전에 전송 정보와 이용 조건을 확인하세요.', '연결 확인 필요'],
+    refused: ['API 키를 확인하세요', profile + '에서 등록한 키를 받아들이지 않았어요. 키를 끝까지 복사했는지 확인하고 다시 등록하세요.', 'API 키 확인 필요'],
     key: reselect ? ['API 제공사를 다시 선택하세요', cloudReselectMessage, '제공사 다시 선택'] : [
       'Vibdle API에서 사용할 키를 등록하세요',
       profile + ' 또는 다른 제공사에서 직접 발급받은 API 키를 사용하세요. 요청은 해당 제공사로 전송되며 비용이 발생할 수 있어요.',
@@ -255,7 +263,7 @@ function renderWorkspace() {
         : '사내망에 연결했는지 확인하세요. 서버 주소를 모르면 사내 AI 담당자에게 문의하세요.',
       '연결 필요',
     ],
-  }[state];
+  }[keyRefused() && ['choose', 'offline', 'checking'].includes(state) ? 'refused' : state];
   const welcome = $('welcome');
   welcome.querySelector('h1').textContent = issue?.[0] || '어떤 일을 도와드릴까요?';
   $('modeHelp').textContent =
@@ -265,18 +273,20 @@ function renderWorkspace() {
       : '생성형 AI가 답변을 작성해요. 자료를 붙여 넣거나 파일을 첨부하세요.');
   updateDesk(Boolean(issue) || mode === 'agents');
   $('copyConnectionIssue').hidden = home || !['offline', 'engine'].includes(state);
-  $('connectHelp').hidden = !['offline', 'engine', 'choose', 'changed'].includes(state);
+  $('connectHelp').hidden = keyRefused() || !['offline', 'engine', 'choose', 'changed'].includes(state);
   $('repair').lastChild.textContent = state === 'changed' ? '연결 확인' : state === 'choose' || home ? '모델 선택' : '연결 설정';
-  $('setupKey').hidden = state !== 'key' && state !== 'connect';
+  $('setupKey').hidden = state !== 'key' && state !== 'connect' && !(keyRefused() && issue);
   $('setupKey').lastChild.textContent =
-    reselect ? 'API 제공사 다시 선택' : state === 'connect' ? 'API 연결 확인' : 'API 선택 및 키 등록';
+    reselect ? 'API 제공사 다시 선택' : keyRefused() ? 'API 키 바꾸기' : state === 'connect' ? 'API 연결 확인' : 'API 선택 및 키 등록';
   $('connectionDot').dataset.state =
     keyRefused() ? 'error' : state === 'ready' ? 'ready' : state === 'offline' || state === 'engine' ? 'error' : 'waiting';
   $('sideProfile').classList.toggle('cloud-model', home && !issue);
   $('sideProfile').textContent =
     reselect ? 'Vibdle API · 제공사 다시 선택' : home
-      ? profile + ' · ' + (issue?.[2] || (keyRefused() ? 'API 키 확인 필요' : modelLabel(model)))
+      ? (issue?.[2] || (keyRefused() ? 'API 키 확인 필요' : modelLabel(model)))
       : issue?.[2] || (state === 'manual' ? '직접 입력 · 미확인' : '사내 AI 연결됨');
+  // Small screens drop the provider name first.
+  if (home && !reselect) $('sideProfile').prepend(element('span', profile + ' · ', 'provider-name'));
   $('connection').title = issue?.[1] || modelLabel(model);
   $('connection').disabled = state === 'checking';
   $('profileDetail').textContent = profileNames[status?.profile] || 'Vibdle';
@@ -321,6 +331,7 @@ function renderWorkspace() {
   $('send').title = operation ? '요청 처리 중' : sendText;
   $('send').setAttribute('aria-label', sendText);
   const bar = $('runBar');
+  const barHeld = bar.contains(document.activeElement);
   bar.replaceChildren();
   bar.hidden = true;
   if (operation?.chat) {
@@ -350,6 +361,8 @@ function renderWorkspace() {
     if (state === 'offline' || state === 'engine') bar.append(action('다시 확인', 'reconnect', 'RefreshCw'));
     if (state === 'engine' && $('prompt').value.trim()) bar.append(copyDraftButton());
   }
+  // Each progress step repaints the bar. Keep the keyboard on it.
+  if (barHeld) (bar.querySelector('.push:not(:disabled)') || bar.querySelector('button:not(:disabled)'))?.focus();
 }
 
 function startOperation(type, chat, entry, id = crypto.randomUUID()) {
@@ -401,10 +414,13 @@ function confirmExternal(body, files = [], force = false) {
       element('strong', cloudName() + ' · ' + payload.model),
       (payload.tasks ? '분할 작업 ' + payload.tasks.length + '건' : '이번 질문') + ' · 이전 대화 ' + pairs + '쌍',
       files.length ? '첨부 ' + files.length + '개 · ' + files.map((f) => f.name).join(', ') : '첨부 없음',
-      '추가 요청에도 비용이 발생할 수 있어요. 공개 자료만 사용하세요.',
+      element('strong', payload.tasks ? '작업마다 한 번씩, 최소 ' + payload.tasks.length + '회 요청해요.'
+        : payload.guidance ? '질문 한 번에 보통 5회쯤 요청해요. 답변 외에 조건 확인과 선택지 준비가 포함돼요.'
+          : payload.mode === 'chat' ? '보통 1회 요청해요. 언어 교정이나 이어 쓰기가 필요하면 늘어나요.' : '작업을 나누거나 검토하면 여러 번 요청해요.'),
+      '요청할 때마다 비용이 발생할 수 있어요. 공개 자료만 사용하세요.',
       question,
       details,
-      '이 대화에서 같은 모델로 일반 질문을 이어가면 이전 대화 최대 8쌍과 함께 바로 보내요. 첨부할 때는 다시 확인해요.',
+      '이 대화에서 같은 모델로 일반 질문을 이어가면 이전 대화 최대 8쌍과 함께 바로 보내요. 파일을 첨부하거나 이전 답변을 고칠 때, 선택지를 누를 때는 다시 확인해요.',
     ],
     '확인하고 보내기'
   ).then((ok) => {
@@ -413,17 +429,23 @@ function confirmExternal(body, files = [], force = false) {
   });
 }
 
-function askBeforeSend(title, paragraphs, accept) {
+function askBeforeSend(title, paragraphs, accept, danger = false) {
   const dialog = element('dialog', undefined, 'ext-confirm');
   const bar = element('div', undefined, 'ext-bar');
   const decline = localButton('취소', () => dialog.close('cancel'));
   bar.append(
     decline,
-    localButton(accept, () => dialog.close('allow'), 'Check', 'primary push')
+    localButton(accept, () => dialog.close('allow'), danger ? 'Trash2' : 'Check', (danger ? 'danger' : 'primary') + ' push')
   );
   dialog.setAttribute('aria-label', title);
   dialog.append(element('h3', title), ...paragraphs.filter(Boolean).map((t) => t instanceof Node ? t : element('p', t)), bar);
   document.body.append(dialog);
+  // One Escape may otherwise close the dialog underneath too.
+  dialog.onkeydown = (event) => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault();
+    dialog.close('cancel');
+  };
   return new Promise((resolve) => {
     dialog.onclose = () => {
       dialog.remove();
@@ -477,7 +499,7 @@ async function showTemplates() {
         element('p', '이 기기의 현재 연결 프로필에 계속 저장돼요. 개인정보나 비밀 키를 넣지 마세요.'),
         error,
         action('양식 저장', null, 'Check', { type: 'submit', className: 'primary' }),
-        localButton('돌아가기', showTemplates)
+        localButton('돌아가기', async () => { if (await leaveForm()) void showTemplates(); })
       );
       form.onsubmit = async (ev) => {
         ev.preventDefault();
@@ -490,15 +512,16 @@ async function showTemplates() {
         }
       };
       pane.replaceChildren(form);
+      guardForm(form);
       name.focus();
     };
     data.items.forEach((item, idx) => {
       const row = element('div', undefined, 'ext-bar');
       row.append(
         localButton(item.name, () => useTemplate(item.prompt + '\n\n'), 'FileText'),
-        localButton('편집', () => edit(idx)),
-        localButton('삭제', async () => {
-          if (!(await askBeforeSend('양식을 삭제할까요?', ['‘' + item.name + '’ 양식을 지워요. 되돌릴 수 없어요.'], '삭제'))) return;
+        named('편집', item.name, () => edit(idx)),
+        named('삭제', item.name, async () => {
+          if (!(await askBeforeSend('양식을 삭제할까요?', ['‘' + item.name + '’ 양식을 지워요. 되돌릴 수 없어요.'], '삭제', true))) return;
           try {
             await save(data.items.filter((_, i) => i !== idx));
           } catch (e) {
@@ -569,6 +592,7 @@ async function showQuickConnect() {
   const form = element('form', undefined, 'ext-form ext');
   const notice = element('p', '현재 주소를 확인하고 있어요.');
   notice.setAttribute('role', 'status');
+  notice.id = 'quickNotice';
   const manage = action('서버 관리', 'servers', 'Settings');
   form.append(notice, manage);
   openDialog('사내 AI 연결', [form]);
@@ -596,7 +620,9 @@ async function showQuickConnect() {
       autocomplete: 'off',
       placeholder: current.hasKey ? '입력한 키 유지' : spec.requiresKey ? '다시 입력해 주세요' : '필요한 경우에만 입력',
     });
+    url.setAttribute('aria-describedby', notice.id);
     url.oninput = () => {
+      url.removeAttribute('aria-invalid');
       key.value = '';
       key.placeholder = '필요한 경우에만 입력';
       notice.textContent = '';
@@ -629,6 +655,8 @@ async function showQuickConnect() {
       const server = address === spec.url ? { ...spec } : { name: spec.name, url: address };
       if (key.value.trim()) server.key = key.value.trim();
       const send = (test) => request('servers', JSON.stringify({ servers: [server], test, keyRevision: data.keyRevision }));
+      let failed = false;
+      url.removeAttribute('aria-invalid');
       notice.className = '';
       notice.textContent = '연결 확인 중…';
       connect.disabled = url.disabled = key.disabled = manage.disabled = true;
@@ -651,8 +679,13 @@ async function showQuickConnect() {
       } catch (e) {
         notice.className = 'inline-error';
         notice.textContent = e.message;
+        failed = true;
       } finally {
         connect.disabled = url.disabled = key.disabled = manage.disabled = false;
+        if (failed && form.isConnected) {
+          url.setAttribute('aria-invalid', 'true');
+          url.focus();
+        }
       }
     };
   } catch (e) {

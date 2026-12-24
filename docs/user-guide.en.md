@@ -76,7 +76,7 @@ The notes say that Minji will write the book club announcement by June 8. The ve
 ### Attach files
 
 - Click the paperclip **파일 첨부** (Attach file) or drag a file into the window. Click the filename to check the extracted text and remove anything unnecessary. With API, use only material you can share externally.
-- Vibdle reads PDFs with selectable text, DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Dates, times and percentages in XLSX files follow the cell format. Save HWP, HWPX, DOC and XLS files as DOCX, XLSX or PDF before attaching them. Vibdle can’t extract text from scanned images in a PDF. You can send up to six files per request, each up to 16 MB. The prompt and extracted text together can contain up to 65,536 bytes.
+- Vibdle reads PDFs with selectable text, DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Dates, times and percentages in XLSX files follow the cell format. Rows, columns and sheets that are hidden or filtered out are skipped and counted. Click the filename to include them. For documents locked by a password or DRM, attach an unlocked copy. Save HWP, HWPX, DOC and XLS files as DOCX, XLSX or PDF before attaching them. Vibdle can’t extract text from scanned images in a PDF. You can send up to six files per request, each up to 16 MB. The prompt and extracted text together can contain up to 65,536 bytes.
 - To send an image, choose a model that accepts images and select **도구 없이 답변** (Answer without tools). Attach one PNG, JPG or WebP file. [Learn more about attachments](../README.en.md#attachments)
 
 ## Review and save
@@ -87,7 +87,7 @@ The notes say that Minji will write the book club announcement by June 8. The ve
 | --- | --- |
 | Download a document | On the latest reply, click **검토 후 저장** (Review and save). If asked to resend the source, check the destination and material. For a reviewed version, click **저장** (Save). |
 | Resolve a paused download | If you see **문서 다운로드 보류** (Document download on hold), compare the flagged sentence or **검토 근거** (Review evidence) with the source. To recheck the same draft, click **다시 검토 후 저장** (Review again and save). If you find an error, ask Vibdle to fix it and click **검토 후 저장** on the new reply. |
-| Copy a table to a spreadsheet | Click **표 복사** (Copy table), select the first cell and paste. Use **본문 복사** (Copy text) for the whole reply. |
+| Copy a table to a spreadsheet | Click **표 복사** (Copy table), select the first cell and paste. Use **본문 복사** (Copy text) for the whole reply. Headings and tables keep their formatting in Word and Hangul. |
 | Resume a task | Open **최근 작업** (Recent work) at the top and choose a conversation. To export the entire chat, use **대화 옵션 → 대화 파일로 저장** (Chat options → Save chat to file). |
 
 The same model writes and reviews the reply. Even after it passes review, check names, dates, figures and decisions against the source. **현재 버전 그대로 받기** (Download current version as is) lets you save a draft even if the review is incomplete.
@@ -96,7 +96,7 @@ The same model writes and reviews the reply. Even after it passes review, check 
 
 Open **개인 비서** (Personal assistant) at the top of the screen, even before you connect a model. The assistant works in Korean. It handles events, diary entries and notes on your device without sending them to a model or external tool.
 
-1. Send `다음 주 수요일 오후 3시 독서 모임` (“Book club next Wednesday at 3 PM”). Check the date and time in the saved event.
+1. Send `다음 주 수요일 오후 3시 독서 모임` (“Book club next Wednesday at 3 PM”). Check the date and time in the saved event. If you leave out 오전 (AM) or 오후 (PM) for hours 1 to 7, the assistant asks before saving.
 2. Click **새 대화** (New chat) and ask `다음 주 일정이 어떻게 되지?` (“What’s on my schedule next week?”). The date depends on your device’s calendar and may differ from the screenshot.
 3. Use **기록함** (Records) to find, edit or delete the event. Click **업무로** (Back to work) to return to your work chat. Calendar sync and reminders are unavailable.
 

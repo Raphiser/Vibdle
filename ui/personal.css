@@ -322,13 +322,14 @@
 }
 #personalForm {
   background: var(--surface);
-  border: 1px solid var(--strong-line);
+  border: 1px solid var(--field);
   padding: 16px 18px 12px;
   border-radius: 23px;
   box-shadow: 0 5px 24px var(--shadow);
 }
 #personalForm:focus-within {
-  border-color: var(--accent-line);
+  border-color: var(--focus);
+  box-shadow: 0 0 0 3px var(--accent-tint);
 }
 #personalPrompt {
   display: block;

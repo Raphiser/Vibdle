@@ -5,7 +5,8 @@ if ! cd "${0:A:h}"; then
   exit 1
 fi
 if [[ ! -x ./dist/vibdle-local ]]; then
-  print '실행 파일이 없습니다. 먼저 ./build.sh local 을 실행하세요.'
+  print '실행 파일이 없습니다. 압축을 푼 폴더의 dist 폴더를 이 파일 옆에 두고 다시 실행하세요.'
+  print '소스 코드를 내려받았다면 터미널에서 ./build.sh local 명령을 먼저 실행하세요.'
   read -r '?Enter 키로 종료'
   exit 1
 fi

@@ -262,6 +262,31 @@ test('short requests, recent results and multiple dates', () => {
   assert.equal(parse('내일 3시를 기억해줘').prefix, '일정: 내일 3시 ');
 });
 
+test('오전·오후가 없는 1~7시는 저장하기 전에 되묻는다', () => {
+  for (const [text, answer, date, time, title] of [
+    ['내일 3시 회의', '오후', '2026-12-20', '15:00', '회의'],
+    ['내일 세 시 반 치과 진료', '오후요', '2026-12-20', '15:30', '치과 진료'],
+    ['내일 7시 저녁 약속', '저녁이야', '2026-12-20', '19:00', '저녁 약속'],
+    ['내일 6시 출발', '오전입니다.', '2026-12-20', '06:00', '출발'],
+    ['내일 3시 회의', '오후 4시', '2026-12-20', '16:00', '회의'],
+    ['내일 3시 회의', '15시', '2026-12-20', '15:00', '회의'],
+  ]) {
+    const asked = parse(text);
+    assert.ok(!asked.record && /오전.*오후/.test(asked.message), text);
+    // The question survives a saved and reopened conversation.
+    const { record } = P.respond(answer, now, null, JSON.parse(JSON.stringify(asked.pending)));
+    assert.deepEqual([record?.date, record?.time, record?.text], [date, time, title], text + ' → ' + answer);
+  }
+  const noDate = P.respond('오후', now, null, parse('3시 회의 일정 추가해줘').pending);
+  assert.equal(noDate.pending.time, '15:00');
+  assert.equal(P.respond('내일', now, null, noDate.pending).record.time, '15:00');
+  const dated = P.respond('내일 3시', now, null, parse('팀 회의 일정 추가해줘').pending);
+  assert.ok(!dated.record && dated.pending.unclear);
+  assert.match(P.respond('취소', now, null, dated.pending).message, /취소/);
+  for (const text of ['내일 03시 점검 회의', '내일 9시 회의', '내일 15시 회의', '내일 새벽 3시 출발']) assert.ok(parse(text).record, text);
+  assert.ok(parse('내일 3시 회의 몇 시야?').query);
+});
+
 test('short event titles and explicit memo dates', () => {
   assert.equal(item('12월 25일 크리스마스 파티').record.kind, 'schedule');
   assert.equal(item('내일 오후 3시 민지와 약속').record.time, '15:00');
@@ -276,7 +301,7 @@ test('낱말에 든 글자를 시각이나 날짜로 읽지 않는다', () => {
     ['내일 중요한 시험 있어', '중요한 시험', ''], ['내일 동네 시장 가기', '동네 시장 가기', ''], ['내일 만두 시식회', '만두 시식회', ''],
     ['내일 모두 시청에서 만나기', '모두 시청에서 만나기', ''], ['내일 필요한 시설 점검', '필요한 시설 점검', ''],
     ['내일 오후 3시 중요한 시험', '중요한 시험', '15:00'], ['내일 9시 동네 시장 가기', '동네 시장 가기', '09:00'],
-    ['내일 세 시 치과', '치과', '03:00'], ['내일 오후 두시에 회의', '회의', '14:00'], ['내일 3시반 회의', '회의', '03:30'], ['내일 10시부터 교육', '교육', '10:00'],
+    ['내일 새벽 세 시 치과', '치과', '03:00'], ['내일 오후 두시에 회의', '회의', '14:00'], ['내일 오후 3시반 회의', '회의', '15:30'], ['내일 10시부터 교육', '교육', '10:00'],
   ]) {
     const found = record(text);
     assert.ok(found, text + ' → ' + JSON.stringify(P.parse(text, now)));

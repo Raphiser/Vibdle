@@ -48,7 +48,7 @@ Open **개인 비서** from the web UI header or sidebar. This separate Korean-l
 | Diary | 오늘 일기: 퇴근길에 산책을 했다. | 오늘 일기 보여줘. |
 | Memo | 설비 A의 이상 원인은 온도 센서 불량이었어. 기억해 둬. | 설비 A의 이상 원인이 뭐였지? |
 
-Use the prefixes `일정:`, `일기:` or `메모:` to specify a category. Verify the saved date and text on the card. Reply with a date for an undated event, or type “취소” to cancel. Weeks start on Monday and use the device calendar. Use explicit times such as “오후 3시” or “15:00”. When a month and day have passed, a yearless event defaults to next year. Calendar sync and reminders are unavailable.
+Use the prefixes `일정:`, `일기:` or `메모:` to specify a category. Verify the saved date and text on the card. Reply with a date for an undated event, or type “취소” to cancel. Weeks start on Monday and use the device calendar. Use explicit times such as “오후 3시” or “15:00”. For hours 1 to 7 without 오전 (AM) or 오후 (PM), the assistant asks before saving. When a month and day have passed, a yearless event defaults to next year. Calendar sync and reminders are unavailable.
 
 Negated and cancelled events do not create a new appointment. Ambiguous requests offer search and add actions. The **이전 대화** panel lists in-progress personal drafts in this tab. They are kept in memory and disappear on reload or tab close.
 
@@ -111,7 +111,7 @@ Changing an attachment or tool while a request is being prepared stops that subm
 
 Select a file, drag it into the window or paste an image. Click its name to review the content. The limits are six files, 16 MB each and 65,536 bytes for the question plus extracted text. Manual splitting does not support files.
 
-- The browser extracts editable text from PDFs with text layers (up to 150 pages), DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Check for missing pages, table order, dates, and cached formula values. No OCR or macro execution. Document requests require approval for all tool calls.
+- The browser extracts editable text from PDFs with text layers (up to 150 pages), DOCX, XLSX, CSV, TSV, TXT, MD and JSON. Check for missing pages, table order, dates, and cached formula values. Hidden XLSX rows, columns and sheets are left out and counted. Click the filename to include them. Vibdle also reports PDF pages with unreadable text and documents locked by a password or DRM. No OCR or macro execution. Document requests require approval for all tool calls.
 - Basic supports one PNG, JPEG or WebP image with a compatible model. The browser scales and re-encodes the image as JPEG. If the model does not advertise its capabilities, check image support before sending.
 - Attachments are omitted from subsequent history. Reattach them after refresh or for further analysis. Answers and quotes may still contain excerpts.
 
@@ -297,7 +297,7 @@ Download the desired installer and `SHA256SUMS.txt` from [GitHub Releases](https
 | `Vibdle-API-Windows-x64-Setup.exe` | Vibdle API | `%LOCALAPPDATA%\Programs\Vibdle API` |
 
 1. In PowerShell, compare `Get-FileHash .\Vibdle-*-Setup.exe -Algorithm SHA256` with the release checksums. The installers are unsigned. Transfer only the verified Local installer to an air-gapped network.
-2. Run the installer, then open the matching Start menu entry. Both editions can coexist under one user account without elevation. Installation and UI startup work offline with an installed browser and require no separate runtime or model. If the browser does not open, enter the printed `127.0.0.1` address.
+2. Run the installer, then open the matching Start menu entry. Both editions can coexist under one user account without elevation. Installation and UI startup work offline with an installed browser and require no separate runtime or model. If the browser does not open, copy the whole printed address, including everything after `?key=`.
 3. For **Local**, add a reachable vLLM or SGLang server in **사내 AI 연결**. For **API**, select a provider and apply your own API key in **API 선택 및 키 등록**. Optional key storage uses Windows Credential Manager. API sends prompts and attachments to the selected external service over the internet. Charges may apply. Use only public material.
 
 Press `Ctrl+C` in the console to stop the app. Uninstalling through **Installed apps** preserves settings and conversations in `%LOCALAPPDATA%\Vibdle` under `local` for Local and `openrouter` for API. Set `VIBDLE_CONFIG_DIR` to override the parent directory. To remove a saved API key, use **API 연결 관리** before uninstalling.

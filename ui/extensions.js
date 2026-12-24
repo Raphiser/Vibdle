@@ -78,12 +78,14 @@ async function extensions(filter = 'all', notice = '') {
       }
     }
     function draw() {
+      const held = tabs.contains(document.activeElement);
       tabs.replaceChildren();
       list.replaceChildren();
       for (const [key, text] of Object.entries({ all: '전체', ...extNames })) {
         const tab = extButton(text, () => { filter = key; draw(); });
         if (key === filter) tab.setAttribute('aria-current', 'true');
         tabs.append(tab);
+        if (held && key === filter) tab.focus();
       }
       const rows = entries.map((e) => {
         const tool = e.kind === 'skill' ? catalog.skills.find(t => t.id === e.id) : null;
@@ -113,9 +115,9 @@ async function extensions(filter = 'all', notice = '') {
           const select = extSelect(extModes, row.mode, row.id + ' 선택 방식');
           select.className = 'push';
           select.onchange = () => { select.disabled = true; update({ action: 'mode', id: row.id, mode: select.value }); };
-          top.append(select, extButton('편집', () => edit(row.kind, row), 'SquarePen'),
-            extButton('삭제', async () => {
-              if (await askBeforeSend('등록을 삭제할까요?', [row.id + ' 등록을 지워요. 다시 쓰려면 새로 등록해야 해요.'], '삭제')) update({ action: 'remove', id: row.id });
+          top.append(select, named('편집', row.id, () => edit(row.kind, row), 'SquarePen'),
+            named('삭제', row.id, async () => {
+              if (await askBeforeSend('등록을 삭제할까요?', [row.id + ' 등록을 지워요. 다시 쓰려면 새로 등록해야 해요.'], '삭제', true)) update({ action: 'remove', id: row.id });
             }, 'Trash2', 'ext-delete'));
         } else top.append(element('span', row.core ? '항상 적용' : extModes[row.mode], 'push ext-note'));
         card.append(top, element('p', row.detail));
@@ -327,7 +329,7 @@ function extensionForm(kind, old, revision, filter) {
     };
   }
   const buttons = element('div', undefined, 'ext-bar');
-  buttons.append(extButton('취소', () => extensions(filter)), action('저장', null, 'Check', { type: 'submit', className: 'primary push' }));
+  buttons.append(extButton('취소', async () => { if (await leaveForm()) extensions(filter); }), action('저장', null, 'Check', { type: 'submit', className: 'primary push' }));
   form.append(statusLine, buttons);
   form.onsubmit = event => {
     event.preventDefault();
@@ -338,6 +340,7 @@ function extensionForm(kind, old, revision, filter) {
     });
   };
   openDialog(extNames[kind] + (old ? ' 편집' : ' 추가'), [form], true);
+  guardForm(form);
   modal.scrollTop = 0;
 }
 
@@ -377,15 +380,26 @@ async function approveTools(frame) {
   }
   const left = element('p', '', 'ext-note');
   left.setAttribute('role', 'status');
-  let timers = [];
+  // Screen readers get the 30-second warning, not every tick.
+  const clock = element('p', '', 'ext-note');
+  const title = document.title;
+  const maxExtensions = 10;
+  let timers = [], ticking = 0, ends = 0;
   let extensions = 0;
   function arm() {
     timers.forEach(clearTimeout);
     left.textContent = '';
+    ends = Date.now() + 118000;
+    tick();
     timers = [
-      setTimeout(() => (left.textContent = '30초 뒤에 창이 닫혀요. 더 살펴보려면 시간 연장을 누르세요.'), 88000),
+      setTimeout(() => (left.textContent = '30초 뒤에 창이 닫혀요. ' + (extensions < maxExtensions
+        ? '더 살펴보려면 시간 연장을 누르세요.' : '더 연장할 수 없으니 지금 승인하거나 취소하세요.')), 88000),
       setTimeout(() => dialog.close('timeout'), 118000),
     ];
+  }
+  function tick() {
+    const seconds = Math.max(0, Math.ceil((ends - Date.now()) / 1000));
+    clock.textContent = '남은 시간 ' + Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0');
   }
   const more = extButton('시간 연장', async () => {
     more.disabled = true;
@@ -397,15 +411,21 @@ async function approveTools(frame) {
     } catch (e) {
       left.textContent = e.message;
     }
-    more.disabled = extensions >= 4;
+    more.disabled = extensions >= maxExtensions;
+    if (more.disabled) decline.focus();
+    else more.focus();
   });
   decline.after(more);
-  dialog.append(left, actions);
+  dialog.append(clock, left, actions);
   document.body.append(dialog);
   const allow = await new Promise((resolve) => {
     arm();
+    ticking = setInterval(tick, 1000);
+    document.title = '승인 필요 · Vibdle';
     dialog.onclose = () => {
       timers.forEach(clearTimeout);
+      clearInterval(ticking);
+      document.title = title;
       if (dialog.returnValue === 'timeout' && operation)
         operation.stopMessage = '2분 동안 응답이 없어 도구를 실행하지 않았어요. 다시 요청하면 승인창이 다시 열려요.';
       resolve(dialog.returnValue === 'allow');

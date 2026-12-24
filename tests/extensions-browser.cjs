@@ -68,12 +68,27 @@ const server = http.createServer(async (req, res) => {
       await page.click('#send');
       await dialog.waitFor();
       assert.match(await dialog.innerText(), /정보 전송 · 생산 기록 등록/);
+      assert.match(await dialog.innerText(), /day · 7/, '무엇을 보내는지 보고 승인한다');
+      assert.match(await dialog.innerText(), /남은 시간 [12]:\d\d/);
+      assert.equal(await page.title(), '승인 필요 · Vibdle');
     };
     const idle = () => page.waitForFunction(() => !operation && !harnessBusy);
     await request();
     await dialog.getByRole('button', { name: '취소' }).click();
     await idle();
     assert.equal(written.length, 0, '취소하면 도구를 실행하지 않는다');
+    assert.notEqual(await page.title(), '승인 필요 · Vibdle');
+
+    await request();
+    const more = dialog.getByRole('button', { name: '시간 연장' });
+    for (let i = 0; i < 10; i++) {
+      await page.waitForFunction(() => !Array.from(document.querySelectorAll('.ext-confirm button')).find((b) => b.textContent.includes('시간 연장')).disabled);
+      await more.click();
+    }
+    await page.waitForFunction(() => Array.from(document.querySelectorAll('.ext-confirm button')).find((b) => b.textContent.includes('시간 연장')).disabled);
+    await page.keyboard.press('Escape');
+    await idle();
+    assert.equal(written.length, 0, '열 번 연장한 뒤 Esc를 눌러도 실행하지 않는다');
 
     await request();
     await dialog.getByRole('button', { name: '시간 연장' }).click();

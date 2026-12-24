@@ -137,8 +137,49 @@ function closeDialog() {
 }
 
 modal.addEventListener('close', () => {
-  if (!modal.open) content.replaceChildren();
+  if (modal.open) return;
+  content.replaceChildren();
+  restoreFocus();
 });
+
+// A control that was repainted or hidden drops the focus to the top of the page.
+const focusLost = () => {
+  const at = document.activeElement;
+  return !at || at === document.body || !at.getClientRects().length;
+};
+function restoreFocus() {
+  if (!focusLost() || document.querySelector('dialog[open]')) return;
+  $($('personal').hidden ? 'prompt' : 'personalPrompt').focus({ preventScroll: true });
+}
+
+// Ask before a dialog throws away what was typed into its form.
+let guarded = null;
+function guardForm(form) {
+  const values = () => JSON.stringify(Array.from(form.querySelectorAll('input,textarea,select'), (el) =>
+    el.type === 'checkbox' ? el.checked : el.type === 'file' ? '' : el.value));
+  guarded = { form, values, start: values() };
+}
+const unsavedForm = () => Boolean(guarded && modal.open && content.contains(guarded.form) && guarded.values() !== guarded.start);
+let leaving = false;
+async function leaveForm() {
+  if (!unsavedForm()) return true;
+  if (leaving) return false;
+  leaving = true;
+  const { form } = guarded, at = document.activeElement;
+  const leave = await askBeforeSend('작성한 내용을 버릴까요?', ['저장하지 않은 내용은 되돌릴 수 없어요.'], '버리기', true);
+  leaving = false;
+  if (leave) guarded = null;
+  else if (form.isConnected) at?.focus();
+  return leave;
+}
+function keepForm(event) {
+  if (!unsavedForm()) return;
+  event.preventDefault();
+  void leaveForm().then((leave) => leave && closeDialog());
+}
+modal.addEventListener('cancel', (event) => event.target === modal && keepForm(event));
+// Browsers skip a second "cancel" in a row, so stop the key itself as well.
+modal.addEventListener('keydown', (event) => event.key === 'Escape' && !event.isComposing && keepForm(event));
 
 let overlayPanel = null;
 function focusPanel(next) {
@@ -172,11 +213,16 @@ function layout(left = !showTechnical || narrowLeft.matches, right = !showTechni
 }
 
 function togglePanel(panel) {
+  const overlay = overlayPanel;
   const left = $('shell').classList.contains('hideleft');
   const right = $('shell').classList.contains('hideright');
   if (panel === 'left') layout(!left, narrowRight.matches ? true : right);
   if (panel === 'right') layout(narrowLeft.matches ? true : left, !right);
   if (panel === 'scrim') layout();
+  // Overlays move the focus themselves. A docked panel hides the button just used.
+  if (overlay || overlayPanel || !focusLost()) return;
+  const side = $(panel === 'right' ? 'monitor' : 'sidebar');
+  (side.getClientRects().length ? side.querySelector('header button') : document.querySelector('[aria-controls="' + side.id + '"]')).focus();
 }
 
 layout();
@@ -727,6 +773,14 @@ function apiError(message) {
 
 const engineGone =
   'Vibdle이 종료되어 보내지 못했어요. 다시 실행하면 새 탭이 열려요. 이 탭의 글은 옮겨지지 않으니 먼저 복사하세요.';
+const engineClosed = 'Vibdle이 꺼져 있어 불러오지 못했어요. 앱을 다시 실행해 주세요.';
+// Any failed call shows that the app is gone, not only the periodic check.
+function markOffline(message) {
+  if (!status || operation || catalogLoading || harnessBusy || keyUpdating) return;
+  status = null;
+  statusError = message;
+  renderControls();
+}
 async function request(path, body) {
   if (!live || !token || token === '__VIBDLE_TOKEN__') throw apiError('Vibdle 엔진에서 워크스페이스를 열어주세요.');
   if (cloudConnectionPending() && ['models', 'chat', 'agents', 'probe', 'diagnose'].includes(path))
@@ -745,7 +799,9 @@ async function request(path, body) {
   try {
     response = await fetch('/api/' + path, options);
   } catch {
-    throw Object.assign(apiError(engineGone), { engineOffline: !options.signal?.aborted });
+    const engineOffline = !options.signal?.aborted;
+    if (engineOffline) setTimeout(() => markOffline(engineGone), 0);
+    throw Object.assign(apiError(body === undefined && path !== 'status' ? engineClosed : engineGone), { engineOffline });
   }
   const data = await response.json().catch(() => null);
   if (response.status === 409 && ['chat', 'servers', 'agents', 'harness', 'probe', 'diagnose'].includes(path))
@@ -963,6 +1019,7 @@ function dayLabel(time) {
 
 function renderRecent() {
   const recent = $('recent');
+  const held = recent.contains(document.activeElement) && document.activeElement.dataset.id;
   recent.replaceChildren();
   session.chats.forEach((chat) => {
     const selection = chat.id === activeId;
@@ -974,6 +1031,7 @@ function renderRecent() {
   if (live && session.chats.length === 0) {
     recent.append(element('p', '메시지를 보내면 여기에 표시됩니다.', 'side-empty'));
   }
+  if (held) Array.from(recent.children).find((b) => b.dataset.id === held)?.focus({ preventScroll: true });
 }
 
 let navigation = 0;
@@ -1016,6 +1074,12 @@ function harnessNote({ source, settings }) {
     label + ' · 출력 설정 ' + fmt(settings.preferences.maxTokens) + ' 토큰 · ' + repair,
     'token-usage'
   );
+}
+
+function taskCounts(entry) {
+  const total = entry.tasks?.length || 0;
+  const done = (entry.results || []).filter((r) => r?.reply?.trim() && !r.truncated && !r.partialError).length;
+  return { done, failed: total - done };
 }
 
 // A stopped run keeps the tasks that had already finished.
@@ -1074,7 +1138,8 @@ function entryElements(entry) {
     response.append(details);
   }
   if (entry.kind === 'agents') {
-    const description = entry.tasks.length + '개 작업';
+    const { done, failed } = taskCounts(entry);
+    const description = entry.tasks.length + '개 ' + (entry.pending || !failed ? '작업' : '중 ' + done + '개 완료 · ' + failed + '개 확인 필요');
     response.append(element('div', description, 'run-caption'));
   }
   if (entry.pending) {
@@ -1164,7 +1229,9 @@ function renderMessages(scroll) {
   if (scroll === 'answer' && guideSize) {
     // Keep the start of a long new answer readable instead of jumping past it.
     const article = $('messages').lastElementChild;
-    if (article && article.offsetHeight > $('scroll').clientHeight) article.scrollIntoView({ block: 'start' });
+    // On a very short window the page scrolls instead of the conversation.
+    const wholePage = getComputedStyle($('scroll')).overflowY === 'visible';
+    if (article && (wholePage || article.offsetHeight > $('scroll').clientHeight)) article.scrollIntoView({ block: 'start' });
   }
   watchChoices();
   if (held && !list.contains(document.activeElement)) focusAnswer();
@@ -1185,6 +1252,9 @@ function announce(entry) {
   $('announce').textContent =
     entry.responseStatus === 'cancelled' ? '답변을 중단했어요.'
       : entry.error || entry.partialError ? '답변을 완성하지 못했어요.'
+        : entry.kind === 'agents' && taskCounts(entry).failed
+          ? '작업 ' + entry.tasks.length + '개 중 ' + taskCounts(entry).done + '개를 마쳤어요. ' + taskCounts(entry).failed + '개는 확인이 필요해요.'
+        : entry.truncated ? '답변이 출력 한도에서 잘렸어요. 이어서 생성할 수 있어요.'
         : isClarification(entry) ? '확인할 질문이 있어요.'
           : '답변이 완성됐어요.';
 }
@@ -1398,8 +1468,8 @@ async function submitPrompt(retry = null, choice = null, plainRetry = false) {
     return;
   }
   if (image && mode !== 'chat') {
-    openDialog('이미지를 한 번만 보내기', [
-      element('p', '이미지는 도구 없이 답변에서 지원해요. 방식을 바꾼 후 내용을 확인하고 보내세요.'),
+    openDialog('이미지는 도구 없이 답변에서 보낼 수 있어요', [
+      element('p', '답변 방식을 바꾸면 이 대화에서 계속 유지돼요. 바꾼 뒤 내용을 확인하고 보내세요.'),
       action('도구 없이 답변으로 변경', 'choose-mode', 'MessageSquare', { id: 'chat', className: 'primary' }),
     ]);
     return;
@@ -2923,9 +2993,13 @@ document.addEventListener('keydown', (event) => {
   }
   if (live && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
     event.preventDefault();
-    if (!$('personal').hidden) return personalAssistant.newChat();
-    closeDialog();
-    navigate(null, true);
+    if (document.querySelector('dialog.ext-confirm[open]')) return;
+    void leaveForm().then((leave) => {
+      if (!leave) return;
+      if (!$('personal').hidden) return personalAssistant.newChat();
+      closeDialog();
+      navigate(null, true);
+    });
   } else if (event.key === 'Escape' && !document.querySelector('dialog[open]') && !$('scrim').hidden) {
     layout();
   }
@@ -2950,7 +3024,7 @@ document.addEventListener('click', (event) => {
       togglePanel(button.dataset.do);
       break;
     case 'close':
-      closeDialog();
+      void leaveForm().then((leave) => leave && closeDialog());
       break;
     case 'more':
       showMenu();
