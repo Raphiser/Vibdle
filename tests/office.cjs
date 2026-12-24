@@ -338,6 +338,53 @@ function offlineReview(entry, response) {
   return env;
 }
 
+test('검토 제한 시간은 요청마다 새로 시작하고 끝나면 서버의 요청도 취소한다', async () => {
+  const entry = { prompt: '산책 안내문 작성', reply: '산책해요.', criteria: ['산책'] };
+  const env = offlineReview(entry, '');
+  const timers = new Map(), sent = [];
+  let next = 0, asked = 0;
+  env.setTimeout = (run, ms) => { timers.set(++next, { run, ms }); return next; };
+  env.clearTimeout = id => timers.delete(id);
+  env.request = async (path, body) => { sent.push([path, JSON.parse(body).id]); return {}; };
+  const op = { target: 'mock', chat: env.chat, controller: new AbortController() };
+  env.beginReview = async () => op;
+  env.reviewText = async () => {
+    // One timer at a time, renewed when each request starts.
+    assert.equal(timers.size, 1);
+    assert.ok([...timers.keys()][0] > ++asked);
+    op.id = 'request-' + asked;
+    if (asked === 1) return null;
+    [...timers.values()][0].run();
+    throw Error('aborted');
+  };
+  await env.saveFinal(entry, entry);
+  assert.equal(asked, 2);
+  assert.deepEqual(sent, [['cancel', 'request-2']]);
+  assert.equal(op.controller.signal.aborted, true);
+  assert.match(entry.finalCheck.reason, /시간이 초과/);
+  assert.equal(timers.size, 0);
+  assert.deepEqual(env.downloads, []);
+});
+
+test('검토에서 본문이 바뀌거나 확인할 점이 남으면 기록하고 알린다', async () => {
+  const entry = { prompt: '회의가 3시에 있다고 메일을 써 줘.', reply: '회의는 오후 3시에 있습니다.', criteria: ['회의 시각'], simpleWriting: true };
+  const env = offlineReview(entry, '통과\n1|L1');
+  await env.saveFinal(entry, entry);
+  assert.equal(entry.finalCheck.ok, true, entry.finalCheck.reason);
+  assert.match(entry.finalCheck.doubts.join(), /오후 3시/);
+  assert.equal(entry.finalCheck.original, undefined);
+  assert.equal(env.downloads.length, 1);
+  const edited = { prompt: '산책 안내문 작성', reply: '산책해오.', criteria: ['산책'], simpleWriting: true };
+  const second = offlineReview(edited, '');
+  const replies = ['보완\n산책해요.', '통과\n1|L1'], notices = [];
+  second.reviewText = async () => replies.shift();
+  second.notifyUser = text => notices.push(text);
+  await second.saveFinal(edited, edited);
+  assert.equal(edited.finalCheck.ok, true, edited.finalCheck.reason);
+  assert.equal(edited.finalCheck.original, '산책해오.');
+  assert.match(notices.join(), /본문을 고쳤어요/);
+});
+
 test('검토 중 원문이 바뀌면 통과 판정으로 덮어쓰거나 내려받지 않는다', async () => {
   const entry = { prompt: '산책 안내문 작성', reply: '산책해요.', criteria: ['산책'] };
   const env = offlineReview(entry, '');
@@ -796,7 +843,7 @@ test('미정 안건을 확정으로 바꾸거나 기록에 없는 후속 업무�
   assert.equal(ui.reviewIssue(ctx, note), '');
   assert.match(ui.reviewIssue(ctx, '도입 여부는 이미 결정되었습니다.'), /도입 결정/);
   const action = '1. 지은의 조사 결과 확인 및 반영';
-  assert.match(ui.reviewIssue(ctx, note + '\n' + action), /후속 업무/);
+  assert.match(ui.reviewDoubt(ctx, note + '\n' + action), /후속 업무/);
   assert.equal(ui.reviewIssue({ ...ctx, edits: ['조사 결과는 확인 후 반영하기로 했어.'] }, action), '');
   assert.equal(ui.reviewIssue({ ...ctx, edits: ['후속 조치도 제안해 줘.'] }, '제안\n' + action), '');
   assert.equal(ui.reviewIssue(ctx, '조사 결과는 아직 확인하지 않았습니다.'), '');
@@ -1793,8 +1840,9 @@ test('맛이 재료와 함께 조화를 이룬다는 진술도 원자료와 대�
 });
 
 test('‘8일부터’를 날짜로 읽고 ‘3일부’는 읽지 않는다', () => {
-  const source = require('node:fs').readFileSync(require('node:path').join(__dirname, '../ui/office.js'), 'utf8');
-  const pattern = eval(source.match(/const dayOfMonth = (\/.+\/g);/)[1]);
-  assert.deepEqual('8일부터 10일까지'.match(pattern), ['8일', '10일']);
-  assert.equal('3일부 신문'.match(pattern), null);
+  const wrong = line => ui.reviewIssue(sourceContext('교정은 8일, 인쇄는 10일이야. 작업 안내를 정리해 줘.'), line);
+  assert.match(wrong('교정은 9일부터 합니다.\n인쇄는 10일에 합니다.'), /교정 날짜를 8일로/);
+  assert.equal(wrong('교정은 8일부터 합니다.\n인쇄는 10일에 합니다.'), '');
+  // "3일부 신문" is an edition, not a deadline for the work named beside it.
+  assert.doesNotMatch(wrong('교정은 3일부 신문을 따릅니다.\n인쇄는 10일에 합니다.'), /교정 날짜를/);
 });

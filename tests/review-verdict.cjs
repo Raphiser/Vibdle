@@ -14,6 +14,20 @@ function context(goal, edits = []) {
   return { ...t, choices: [], requests: edits };
 }
 
+test('첫 제한 시간을 넘긴 검토는 요청 횟수 안에서 한 번 더 시도한다', async () => {
+  const late = () => Object.assign(Error('모델 서버 응답 시간 초과'), { kind: 'timeout' });
+  const run = async steps => {
+    let asked = 0;
+    const result = await ui.evaluateReview({ ...context('산책 안내문 작성'), criteria: ['산책'] }, '산책해요.', {
+      simpleWriting: true, request: async () => { const step = steps[asked++]; if (step instanceof Error) throw step; return step; },
+    });
+    return { ok: result.ok, asked, reason: result.reason };
+  };
+  assert.deepEqual(await run([late(), '통과\n1|L1']), { ok: true, asked: 2, reason: undefined });
+  assert.deepEqual(await run([late(), late(), '통과\n1|L1']), { ok: false, asked: 2, reason: '모델 서버 응답 시간 초과' });
+  assert.deepEqual(await run([Error('연결 실패'), '통과\n1|L1']), { ok: false, asked: 1, reason: '연결 실패' });
+});
+
 const line = '금요일 오후에 함께 모여요.';
 const checks = ['금요일 행사', '오후 개최'];
 test('용도만 반복하고 부품 수를 단정한 세 단서는 다시 쓴 후 추론과 각 단서 검증을 거친다',async()=>{

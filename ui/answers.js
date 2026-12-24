@@ -185,7 +185,7 @@ function copyActions(actions, body, question = false) {
 // controls and a full unreviewed draft for new tasks. Edits can be partial.
 function renderChoicePreview(container, reply, entry) {
   const material = entry && !entry.continuesTask && !entry.guided && !entry.decision && draftMaterial(entry);
-  const issue = material && Grounding.issue(material, reply);
+  const issue = material && Grounding.error(material, reply);
   const body = answerBody(reply);
   const actions = element('div', undefined, 'answer-actions');
   copyActions(actions, body);

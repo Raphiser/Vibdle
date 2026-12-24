@@ -3,7 +3,7 @@
 // Documents the user must be able to keep, paired with real mistakes.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { issue, review, received } = require('./helpers.cjs');
+const { UI, live, issue, review, received } = require('./helpers.cjs');
 
 const untouched = (goal, draft) => assert.equal(received(goal, draft), draft, goal);
 async function saved(goal, draft, options) {
@@ -14,6 +14,11 @@ async function saved(goal, draft, options) {
 }
 const blocked = (goal, draft, pattern = /./, edits, extra) =>
   assert.match(issue(goal, draft, edits, extra), pattern, goal + ' → ' + draft);
+// A guess about meaning is a warning. It never stops a save by itself.
+const doubted = (goal, draft, pattern, edits, extra) => {
+  assert.equal(issue(goal, draft, edits, extra), '', goal + ' → ' + draft);
+  assert.match(UI.reviewDoubt(live(goal, edits, extra), draft), pattern, goal + ' → ' + draft);
+};
 
 test('검토 결과나 수정 내역이라는 절이 있어도 뒤쪽 본문을 지우지 않는다', () => {
   untouched('신규 협력사 선정 보고서를 써 줘.', '# 신규 협력사 선정 보고서\n\n## 개요\n협력사 후보를 비교했습니다.\n\n## 검토 결과\n두 후보 모두 기본 조건을 충족했습니다. 납기 대응은 가나상사가 더 안정적입니다.\n\n## 다음 단계\n- 계약 조건 협의\n- 시범 거래 진행');
@@ -75,7 +80,7 @@ test('원문의 수를 더하거나 뺀 값은 지어낸 수치가 아니다', a
     ['직원 4명과 인턴 2명의 점심값이 각각 9,000원이야. 합계를 넣은 정산 요청 메일을 써 줘.', '직원 4명과 인턴 2명의 점심값은 각각 9,000원이고 합계는 54,000원입니다.', '직원 4명과 인턴 2명의 점심값은 각각 9,000원이고 합계는 45,000원입니다.'],
   ]) { await saved(goal, right); blocked(goal, wrong); }
   // Without wording that signals a calculation, a coincidence is not proof.
-  blocked('개발팀 12명, 영업팀 8명이 참석해. 워크숍 안내문을 써 줘.', '디자인팀 20명이 참석합니다.');
+  doubted('개발팀 12명, 영업팀 8명이 참석해. 워크숍 안내문을 써 줘.', '디자인팀 20명이 참석합니다.', /20명/);
 });
 
 test('자연스러운 표현과 형식을 저장 오류로 보지 않는다', async () => {
@@ -91,7 +96,9 @@ test('자연스러운 표현과 형식을 저장 오류로 보지 않는다', as
     ['전화 01012345678을 넣어 명함 문구를 써 줘.', '전화 010-1234-5678'],
   ]) await saved(goal, draft, { line });
   blocked('전화 01012345678을 넣어 명함 문구를 써 줘.', '전화 010-1234-9999', /연락처/);
-  blocked('행사 안내문을 써 줘.', '행사를 cancel합니다. 자세한 내용은 확인해 주세요.', /영어/);
+  blocked('행사 안내문을 써 줘.', '행사 주문을preferred 진행합니다.', /영어/);
+  assert.equal(issue('git 사용법을 정리해 줘.', '변경을 commit하고 결과를 push합니다.'), '');
+  doubted('행사 안내문을 써 줘.', '행사를 cancel합니다. 자세한 내용은 확인해 주세요.', /영어/);
   blocked('팀별 근무표를 만들어 줘. 월요일은 민지, 화요일은 준호.', '월요일은 민지, 화요일은 준호입니다.', /표/);
 });
 
@@ -156,4 +163,35 @@ test('검토 모델이 사용자의 정정을 되돌린 수정안은 저장하�
     reply: (() => { let n = 0; return (_, pass) => ++n === 1 ? '보완\n' + better : pass; })() });
   assert.equal(result.ok, true, result.reason);
   assert.equal(result.draft, better);
+});
+
+test('요청이 아니라 대상을 다룬 결과와 내역은 본문에 남긴다', () => {
+  for (const [goal, draft] of [
+    ['지원 사업 서류 심사 결과를 알리는 안내문을 써 줘.', '지원 사업 서류 심사 안내\n\n검토 결과: 보완 필요\n\n보완할 서류\n- 사업자등록증 사본\n\n제출처: 총무팀'],
+    ['홈페이지 시안 수정 사항을 고객에게 알리는 메일을 써 줘.', '안녕하세요, 고객님.\n\n요청하신 시안을 수정했습니다.\n\n수정 내역:\n- 로고 위치 변경\n- 색상 변경\n\n감사합니다.\n홍길동 드림'],
+    ['사내 챗봇 도입 보고서를 써 줘.', '# 사내 챗봇 도입 보고서\n\n## 개요\n사내 문의 응대에 챗봇을 시범 적용했습니다.\n\n## 검토 결과\n\n사용자 응답 속도와 보안 조건을 모두 충족해 도입을 권장합니다.'],
+    ['검수 보고서를 써 줘. 제품 200개 중 불량 6개.', '# 검수 보고서\n\n불량은 6개입니다.\n\n## 검토 결과\n요구 조건을 충족한 제품은 194개입니다.'],
+    ['입고 검사 성적서를 써 줘.', '입고 검사 성적서\n\n품목: 축 부품\n\n판정: 합격\n근거: 치수 오차가 허용 범위 이내'],
+    ['총무팀 김민수 이름으로 주차장 공사 공지를 써 줘.', '주차장 공사 공지\n\n지하 주차장 공사로 이용이 제한됩니다.\n\n[작성자: 총무팀 김민수]'],
+  ]) { untouched(goal, draft); assert.equal(issue(goal, draft), '', goal); }
+  // An invented author line and a comment on the answer itself still go.
+  const notice = '주차장 공사 공지\n\n지하 주차장 공사로 이용이 제한됩니다.';
+  assert.equal(received('주차장 공사 공지를 써 줘.', notice + '\n\n[작성자: 홍길동]'), notice);
+  assert.equal(received('주차장 공사 공지를 써 줘.', notice + '\n\n검토 결과: 사용자 요청을 모두 반영했습니다.'), notice);
+});
+
+test('표나 계산 하나로 함께 쓴 설명을 지우지 않는다', () => {
+  untouched('월요일 민지, 화요일 준호가 맡는 청소 당번표를 만들고 청소할 때 지킬 점도 써 줘.', '월요일은 민지, 화요일은 준호입니다.\n\n지킬 점\n- 쓰레기는 분리해서 버립니다.\n- 창문을 닫고 나갑니다.');
+  untouched('견적서 확인은 3일, 발주는 5일이야. 담당자는 자료에 없어. 작업표와 주의할 점을 써 줘.', '견적서 확인은 3일, 발주는 5일입니다.\n\n주의할 점\n- 견적 유효 기간을 살펴보세요.');
+  // With nothing else to lose, the missing table is still completed.
+  assert.match(received('월요일 민지, 화요일 준호가 맡는 청소 당번표를 만들어 줘.', '월요일은 민지, 화요일은 준호입니다.'), /\| 월요일 \| 민지 \|/);
+});
+
+test('같은 글자가 끝없이 이어진 답변도 바로 검사한다', () => {
+  for (const filler of [' ', '7', '-', '\n']) {
+    const started = Date.now();
+    assert.match(issue('행사 안내문을 써 줘.', '행사 안내' + filler.repeat(60000) + '끝'), /지나치게 길게/);
+    received('행사 안내문을 써 줘.', '행사 안내' + filler.repeat(60000) + '끝');
+    assert.ok(Date.now() - started < 1500, JSON.stringify(filler));
+  }
 });

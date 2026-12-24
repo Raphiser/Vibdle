@@ -32,7 +32,13 @@ const Office = (() => {
     for (const request of requests) {
       const { global: s } = lengthScopes(request);
       if (/(?:글자|자수|분량|길이)\s*(?:수\s*)?제한(?:은|을|이)?\s*(없|해제|풀|빼|취소)/.test(s)) limit = undefined;
-      const m = /(?:공백\s*(포함|제외)\s*)?(\d+)\s*자\s*(?:이내|이하)/.exec(s);
+      // "비밀번호는 20자 이하로 만들어야 한다는 안내문" states a rule for something
+      // else. The limit belongs to the document only when nothing else owns it.
+      const m = [...s.matchAll(/(?:공백\s*(포함|제외)\s*)?(\d+)\s*자\s*(?:이내|이하)/g)].find(m => {
+        const before = s.slice(0, m.index).split(/[.!?\n]/).at(-1), after = s.slice(m.index + m[0].length);
+        return !/(?:비밀번호|암호|닉네임|별명|아이디|계정|회원명|사용자\s*(?:명|이름)|파일\s*(?:명|이름)|코드|댓글|후기|입력(?:란|값)?)[은는이가을를]?\s*(?:최소\s*)?(?:\d+\s*자\s*이상\s*)?$/.test(before) &&
+          !/^(?:으?로|여야|이어야)?\s*(?:[가-힣]{1,8}\s*){0,2}야\s*(?:한다|된다|합니다)(?:는|고|라는)/.test(after);
+      });
       if (m && !/각각|각\s*\d+|한\s*줄당|항목당|제한\s*없/.test(s))
         limit = { max: Number(m[2]), spaces: m[1] !== '제외' && !/공백\s*제외/.test(s) };
     }
@@ -335,7 +341,7 @@ const Office = (() => {
           missing &&
           /담당|책임자/.test(hdr[who]) &&
           /^[가-힣A-Za-z]{2,12}$/.test(name) &&
-          !/미정|미확|미상|미배정|미지정|미기재|미제공|모름|없|확인|빈칸|불명|미결정|미할당|공란|않음|안됨/.test(name)
+          !/미정|미확|미상|미배정|미지정|미기재|미제공|모름|없|확인|빈칸|불명|미결정|미할당|공란|않음|안됨|추후|결정|보류|예정|TBD|^NA$/i.test(name)
         )
           return '원문에 없는 담당자를 지정하지 말고 해당 칸을 비우거나 미정으로 남겨 주세요.';
         const pair = roster && pairs.find((m) => m[1] === fields[when]);
@@ -795,7 +801,8 @@ const Office = (() => {
         const [claim, a, unit, b, nextUnit, , deltaUnit, verb] = match;
         if (/(?:[~∼–—]|미만|초과|최소|최대|이상|이하|약|평균의)\s*$/.test(sentence.slice(0, match.index))) continue;
         if (unit !== nextUnit || (deltaUnit && unit !== deltaUnit) || supplied.includes(literal(claim))) continue;
-        const from = magnitude(a), to = magnitude(b);
+        const below = /(?:영하|마이너스)\s*$/.test(sentence.slice(0, match.index));
+        const from = below ? -Math.abs(magnitude(a)) : magnitude(a), to = magnitude(b);
         if (from === to) continue;
         const up = /^(?:증가|상승|늘)/.test(verb);
         if ((to > from) !== up)

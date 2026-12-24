@@ -942,3 +942,12 @@ main:not(.at-home) :is(#examples, #walk) {
   color: var(--surface);
   background: var(--error);
 }
+.review-doubts {
+  margin-top: 8px;
+  padding: 8px 12px;
+  border-left: 3px solid var(--waiting);
+  color: var(--ink);
+}
+.review-doubts p {
+  margin: 0 0 4px;
+}

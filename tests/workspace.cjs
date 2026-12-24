@@ -1526,7 +1526,7 @@ async function check() {
           '토요일 한강공원에서 만나요. 준비물은 각자 챙겨 주세요.\n' + list
         ),
         reviewIssue({ ...combined, requests: ['체크리스트만'] }, list),
-        !!reviewIssue(production, '정지 시간 +45분 확인 후 개선'),
+        /점검 방법/.test(reviewDoubt(production, '정지 시간 +45분 확인 후 개선')),
         reviewIssue(production, '정지 이력과 작업 일지를 대조하고 고장 반복 시 예방 점검을 요청한다.'),
         !!reviewIssue(script, '0:00–0:05 음향, 0:12–1:00 대사'),
         !!reviewIssue(script, '0:00–0:45 대사'),
@@ -1562,7 +1562,7 @@ async function check() {
       };
       const list = '\n- [ ] 돗자리\n- [ ] 물';
       return [
-        !!reviewIssue(context, '각자 준비물이 아래 체크리스트를 참고해 주세요.' + list),
+        /물품이 행동/.test(reviewDoubt(context, '각자 준비물이 아래 체크리스트를 참고해 주세요.' + list)),
         !!reviewIssue(context, '돗자리와 물은 각자 준비해 주세요.' + list),
       ];
     }),
@@ -1669,7 +1669,7 @@ async function check() {
         !reviewIssue(ctx, '여기\n둘째') &&
         !reviewIssue({ ...ctx, requests: ['한 줄로 바꿔'] }, '한 줄') &&
         !!reviewIssue({ ...ctx, goal: '공백 포함 4자 이내' }, '너무 긴 글입니다') &&
-        !!reviewIssue({ ...ctx, goal: '일정 미정' }, '확정되는 대로 알려 드리겠습니다.') &&
+        /약속/.test(reviewDoubt({ ...ctx, goal: '일정 미정' }, '확정되는 대로 알려 드리겠습니다.')) &&
         rankVisibleChoices(
           ['후보를 한 개 더 제안', '이름 맞춤법 확인'],
           { origin: 'ai' },
@@ -2097,17 +2097,17 @@ async function checkRepairs() {
   reply = '문의가 접수됐습니다. 금요일에 연락드리겠습니다.';
   await send('고객에게 문의가 접수되었다고 알리는 짧은 답장 본문만 정중하게 써 줘.');
   await visible('.source-notice.language-warning');
-  assert.match(await q('.source-notice').innerText(), /약속/);
+  assert.match(await q('.source-notice').innerText(), /금요일/);
   await snap('20-unsupported-promise');
   const before = saved.length;
   await click('검토 후 저장');
   await visible('[data-quality=hold]');
   assert.equal(saved.length, before);
-  assert.match(await q('.review-hold').innerText(), /약속/);
+  assert.match(await q('.review-hold').innerText(), /금요일/);
   assert.equal(await page.evaluate(() => currentDocument(activeChat().entries.at(-1))), reply);
-  assert.match(prompts.at(-1), /약속/);
+  assert.match(prompts.at(-1), /금요일/);
   await snap('21-unsupported-hold');
-  ok('검토 모델이 통과를 반복해도 원문에 없는 연락 약속은 안내 후 자동 저장 보류');
+  ok('검토 모델이 통과를 반복해도 원문에 없는 연락 날짜는 안내 후 자동 저장 보류');
   await newConversation();
   await choose('chat');
   reply = '교환 요청을 접수했습니다.';

@@ -35,7 +35,7 @@ function received(goal, reply, edits = []) {
   Engine.apply(task, undefined, [], draft);
   draft = Engine.prepare(task, draft);
   const repaired = UI.recoverDocument({ ...task, ...material, reference: [] }, draft);
-  return Engine.problems(task.rules, repaired).length || Grounding.issue(material, repaired) ? draft : repaired;
+  return Engine.problems(task.rules, repaired).length || Grounding.error(material, repaired) ? draft : repaired;
 }
 
 module.exports = { UI, Engine, Grounding, Office, live, issue, review, received };

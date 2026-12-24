@@ -522,8 +522,21 @@ const TaskEngine = (() => {
     }
     return '';
   }
+  // "오후 2시부터 4시까지" names the same range as "오후 2시부터 오후 4시까지".
+  function spellRange(text) {
+    return text.replace(
+      /(오전|오후)(\s*)(\d{1,2})(시(?:\s*(?:\d{1,2}분|반))?\s*(?:부터|에서|~|[-–—])\s*)(?=(\d{1,2})시(?!간))/g,
+      (all, half, gap, from, link, to) => {
+        const start = Number(from) % 12, end = Number(to) % 12;
+        if (Number(to) > 12 || start === end || (half === '오후' && end < start)) return all;
+        return all + (end < start ? '오후' : half) + ' ';
+      }
+    );
+  }
   function evidenceTimeIssue(check, evidence, change, edits = []) {
     if (change) check = revisedTimeCheck(check, change);
+    check = spellRange(check);
+    evidence = spellRange(evidence);
     const range = programmeWindow(check);
     const expected = times(check).filter((v) => v.clear);
     if (/이전|기존|변경\s*전|대신|포함하지|삭제|제외|금지|없어/.test(check)) return '';
@@ -952,6 +965,8 @@ const TaskEngine = (() => {
           /^(?:까지|씩|였|야|입니다|라고|이고|[를가]?\s*(?:중|있|이상|이내|이하|정도|쯤|추가|더|늘려|줄여))/.test(right)
         )
           continue;
+        // "안건 3개를 다룬 회의" describes the material, not the list to write.
+        if (/^[를을이가]?\s*(?:다룬|다루는|논의한|검토한|결정한|정한|받은|모은|비교한|고른|나온|담긴|적힌)\s/.test(right)) continue;
         if (
           itemLabel.test(left) ||
           /^(?:의\s*)?(?:\S+\s+){0,3}(?:후보|제목|문구|표어|항목|예시)(?:을|를|만|씩)?\s*(?:만들|써|작성|제시|뽑)/.test(
@@ -1050,6 +1065,10 @@ const TaskEngine = (() => {
           !/^\s*(?:마|말|않)/.test(request.slice(m.index + m[0].length))
         )
           continue;
+        // "‘연차’를 사용하지 않은 직원" picks people. Only a noun for the text
+        // itself ("쓰지 않은 문장") makes it a rule about wording.
+        if (/^\s*않[은는]\s+(?!(?:[가-힣]+\s+)?(?:문장|문구|글|제목|버전|표현|소개|안내|공지|메일|본문|답|이름|후보|초안))[가-힣]/
+          .test(request.slice(m.index + m[0].length))) continue;
         if (m[1] && !/(?:이?라는|란)\s*(?:단어|표현|말|문구|문자열)/.test(m[0])) continue;
         const before = request
           .slice(Math.max(0, m.index - 38), m.index)
@@ -1117,6 +1136,8 @@ const TaskEngine = (() => {
         /(?:(첫째|첫|둘째|두\s*번째|셋째|세\s*번째|넷째|네\s*번째|마지막|각|모든|매|\d+\s*번째)\s*줄[은는을를]?\s*)?(?:[“‘"']([^"“”‘’'\n]{1,40})[”’"']|([가-힣A-Za-z0-9]{1,20}?))(?:(?:으?로|부터)\s*(시작|끝|마치)(?!하지\s*(?:마|말|않)|내지|나지)|\s*[,，])/g
       )) {
         if (!m[1] && !m[2]) continue;
+        // "‘접수’부터 시작해서 ‘완료’로 끝나는 절차" is about the procedure.
+        if (!m[1] && /^[^.!?\n]{0,40}(?:절차|과정|흐름|단계|순서|업무|프로세스|여정)(?:[을를은는이가의]|\s*$)/.test(request.slice(m.index + m[0].length))) continue;
         const position = m[1] && (ordinal[m[1].replace(/\s/g, '')] ?? parseInt(m[1], 10));
         const value = m[2] || m[3];
         if (!clean(value, 40) || (m[3] && /^\d+$/.test(value))) continue;
@@ -1175,7 +1196,9 @@ const TaskEngine = (() => {
   function literalRules(t) {
     const text = terms(t).join('\n');
     const result = [];
+    // "근거 없는 숫자는 빼고" limits which figures may appear, not all digits.
     const digits = terms(t)
+      .map(s => s.replace(/(?:없는|않은|않는|[가-힣](?:한|된|린|의|낸|른))\s+숫자/g, ''))
       .reverse()
       .find((s) => /숫자[는를도]?\s*(?:빼|없이|제외|금지|넣|쓰|사용|허용|포함)|\bno digits\b/i.test(s));
     if (digits && /숫자[는를도]?\s*(?:빼(?!지)|없이|제외|금지|넣지|쓰지|사용하지|포함하지)|\bno digits\b/i.test(digits))
@@ -1223,6 +1246,7 @@ const TaskEngine = (() => {
         !/(?:의미|뜻|방법|번역|언급|설명해)/.test(tail) &&
         // "쉼표로 구분된 데이터" describes the input, not the output.
         !/^(?:로|으로)\s*(?:구분|나뉜|나뉘|분리|연결|이어)(?:된|되어|돼|져|진)?\s*(?:된|있는|데이터|자료|목록|값)/.test(tail) &&
+        !/^으?로\s*(?:표시|표기)(?:된|되어\s*있는|돼\s*있는)\s*(?:칸|항목|부분|곳|줄|행|것|값|내용)/.test(tail) &&
         /^(?:로|으로|를|을|\s)/.test(tail) &&
         /구분|표시|써|작성|가려|출력|보여|연결|바꿔|바꾸|변경|나눠|분리|사용|표지/.test(tail)
       )
