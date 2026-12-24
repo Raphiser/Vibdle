@@ -210,6 +210,7 @@ function extensionForm(kind, old, revision, filter) {
   const modeInput = labeled('선택 방식', extSelect(extModes, old?.mode || 'auto', '선택 방식'));
   let read;
   if (kind === 'skill') {
+    if (old?.skill?.error) form.append(element('p', '이 스킬을 읽지 못해 원문을 그대로 보여 드려요. ' + old.skill.error, 'inline-error'));
     const description = field('어떤 요청에 사용할까요?', old?.skill.description, '예시 · 주간 생산량 보고서 작성');
     const body = field('스킬 지침', old?.skill.body, '정리할 순서와 기준을 적어 주세요.', 'area');
     body.rows = 7;
