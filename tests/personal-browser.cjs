@@ -139,6 +139,7 @@ async function run(browser, profile, test) {
       await run(browser, profile, async (p, send) => {
         assert.match(await p.locator('#personalPrompt').getAttribute('placeholder'), /날짜/);
         assert.match(await send('모레'), /15:00/);
+        assert.match(await send('글피 3시 상담 일정 추가해줘'), /오전 3시인가요, 오후 3시인가요/);
         await p.setViewportSize({ width: 390, height: 844 });
         await p.locator('#personalHistory').click();
         await p.locator('.personal-thread').first().getByRole('button', { name: '삭제' }).click();
