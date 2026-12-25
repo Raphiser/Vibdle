@@ -4,9 +4,8 @@
 
 ## 현재 상태 (2026-12-25)
 
-- 공개 버전은 [`v0.1.3-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)(`f57fd0b`)다. 네 관점 재점검의 수정([PR 2](https://github.com/Raphiser/Vibdle/pull/2))과 Windows 화면 복구([PR 3](https://github.com/Raphiser/Vibdle/pull/3))를 담았다.
-- `claude/fix-review-and-windows`에 저장 검토 보강과 Windows CLI 수정이 있다. 사용자가 남은 문제를 확인하고 `v0.1.4-beta` 공개를 결정했다. 버전 표기를 올렸고 PR 검사, 병합, 태그와 릴리스가 남았다.
-- 검토 규칙은 공개 버전이 36, 이 브랜치가 37이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox는 확인하지 않았다.
+- 공개 버전은 [`v0.1.4-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.4-beta)(`f8c56d0`)다. 저장 검토 보강과 Windows CLI 수정([PR 4](https://github.com/Raphiser/Vibdle/pull/4))을 담았다. 진행 중인 코드 변경은 없다.
+- 검토 규칙은 37이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox는 확인하지 않았다.
 
 ## 미해결 이슈
 
@@ -27,6 +26,13 @@
 - (없음)
 
 ## 변경 로그
+
+### 2026-12-25 · Claude · v0.1.4-beta 공개
+
+- 사용자가 남은 문제를 확인하고 공개를 요청해 PR 4를 병합하고 `f8c56d0`에 태그를 달아 릴리스를 공개했다.
+- PR, `main`, 태그의 GitHub 검사가 재실행 없이 모두 통과했다. Windows 콘솔 시험은 배포용으로 빌드한 실행 파일에서 통과했다.
+- 배포 파일 다섯 개의 체크섬과 출처 증명을 확인했다. 공개 후 로그인 없이 다시 내려받아 원본과 같은지, 설명의 링크가 열리는지도 확인했다. macOS Local 실행 파일은 `0.1.4`를 표시했다.
+- 이 기록은 문서만 바꿔 테스트는 실행하지 않았다. 새로 맡긴 일은 없다.
 
 ### 2026-12-25 · Claude · 저장 검토 보강과 Windows CLI 수정
 
