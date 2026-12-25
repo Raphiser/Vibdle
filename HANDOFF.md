@@ -4,15 +4,14 @@
 
 ## 현재 상태 (2026-12-25)
 
-- 공개 버전은 [`v0.1.2-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.2-beta)(`df5e3e9`)다.
-- `main`은 `a48b8da`다. 네 관점 재점검의 수정이 [PR 2](https://github.com/Raphiser/Vibdle/pull/2)로 병합됐다. 이 수정은 아직 릴리스하지 않았다.
-- PR의 GitHub 검사는 모두 통과했다. 같은 내용을 병합한 뒤 `main`에서 다시 돈 검사는 Windows Local 설치본 작업이 실패했다. 아래 미해결 이슈를 본다.
-- 검토 규칙은 36이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox, `release-public.sh`는 확인하지 않았다.
+- 다음 버전은 `v0.1.3-beta`다. 네 관점 재점검의 수정([PR 2](https://github.com/Raphiser/Vibdle/pull/2))과 Windows 화면 복구를 담는다. 실제 공개 여부와 태그 커밋은 [릴리스 목록](https://github.com/Raphiser/Vibdle/releases)에서 확인한다. 직전 공개 버전은 `v0.1.2-beta`(`df5e3e9`)다.
+- 검토 규칙은 36이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox는 확인하지 않았다.
+- `diag/windows-script-load`는 Windows 연결 실패를 진단하는 원격 브랜치다. 합치지 않는다.
 - `backup/ui-before-merge-2026-12-23` 브랜치는 이전 화면 수정의 보관본이다. 합칠 필요는 없다.
 
 ## 미해결 이슈
 
-- Windows Local 설치본 검사가 `main`에서 한 번 실패했다([실행 기록](https://github.com/Raphiser/Vibdle/actions/runs/51685618845)). `tests/installed-browser.cjs`에서 `PersonalLanguage is not defined`와 `personalAssistant is not defined`가 났다. 화면이 `personal-language.js`를 불러오지 못한 것으로 보인다. 같은 내용의 PR 검사는 통과했으므로 간헐적 실패로 추정하지만 원인은 모른다. 다음에는 이 테스트에 `requestfailed`와 응답 상태 기록을 추가하고, `src/ui.rs`의 연결 수락과 `src/ui/http.rs`의 응답 종료를 Windows에서 반복 확인한다.
+- Windows에서는 브라우저가 로컬 연결을 여는 순간 약 1만 번에 한 번 실패한다(`ERR_NO_BUFFER_SPACE`). 화면 파일과 조회 요청은 스스로 복구한다. 첫 파일 `load.js`나 첫 화면 자체가 실패하면 직접 새로고침해야 한다. 질문 전송과 저장처럼 두 번 실행되면 안 되는 요청은 자동으로 다시 보내지 않는다.
 - Windows에서 중단하면 직접 시작한 MCP 프로세스만 종료한다. 그 프로세스가 만든 하위 프로세스까지 정리하려면 Job Object가 필요하다.
 - 앱 서명과 공증이 없어 첫 실행이 막힐 수 있다. 안내서에 여는 방법을 적었다.
 - 새 버전이 저장한 대화 파일에는 저장 시각(`updated`)이 있다. 이전 버전은 이 파일을 읽지 못할 수 있다.
@@ -30,6 +29,15 @@
 - (없음)
 
 ## 변경 로그
+
+### 2026-12-25 · Claude · Windows 화면 깨짐 복구와 v0.1.3-beta 준비
+
+- 사용자가 병합 후 `main` 검사의 실패 원인 조사와 릴리스를 요청했다.
+- 원인: GitHub의 Windows에서 화면 열기를 반복해 재현했다. 요청 약 11만 8천 건 중 12건이 서버에 닿기 전에 `ERR_NO_BUFFER_SPACE`로 실패했다. macOS에서는 재현되지 않았다. 연결 처리 코드는 `v0.1.2-beta`와 같으므로 이전 버전에도 있는 문제다.
+- 수정: `ui/load.js`가 빠진 스크립트나 스타일을 발견하면 화면을 다시 연다. 최대 3번이다. `ui/app.js`는 실패한 조회 요청을 한 번 더 보낸다.
+- 테스트: `tests/access-browser.cjs`에 파일과 조회를 하나씩 끊는 검사를 추가했다. 수정 전 빌드에서는 실패한다. `tests/installed-browser.cjs`는 실패할 때 빠진 파일과 이유를 출력한다.
+- `Cargo.toml`, `Cargo.lock`, 안내서의 다운로드 링크, 출처 확인 명령, 개인정보 안내와 문제 신고 양식의 버전을 바꿨다.
+- 실모델 호출은 하지 않았다. 새로 맡긴 일은 없다.
 
 ### 2026-12-25 · Claude · PR 2 병합 상태 반영
 

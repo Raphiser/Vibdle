@@ -316,7 +316,7 @@ Press `Ctrl+C` in the console to stop the app. Uninstalling through **Installed 
 Starting with v0.1.1 Beta, a tagged build checks all four packages and runs the browser tests before generating SHA256SUMS.txt. GitHub [attests the original packages and the checksum file](https://github.com/Raphiser/Vibdle/attestations). Verify the downloaded file using GitHub CLI. Replace the filename with your package name to verify it directly and use the tag for your release.
 
 ```sh
-gh attestation verify SHA256SUMS.txt -R Raphiser/Vibdle --source-ref refs/tags/v0.1.2-beta --signer-workflow Raphiser/Vibdle/.github/workflows/windows.yml
+gh attestation verify SHA256SUMS.txt -R Raphiser/Vibdle --source-ref refs/tags/v0.1.3-beta --signer-workflow Raphiser/Vibdle/.github/workflows/windows.yml
 ```
 
 Compare the SHA-256 for the package you downloaded against its line in the verified list. Use `shasum -a 256 filename` on macOS or `Get-FileHash -Algorithm SHA256 filename` in PowerShell. The Windows installer has no publisher signature. macOS packages have no Developer ID signature or Apple notarization.

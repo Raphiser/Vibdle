@@ -1,6 +1,6 @@
 # Vibdle user guide
 
-[한국어](user-guide.md) · **English** · [README](../README.en.md) · [Download v0.1.2 Beta](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.2-beta)
+[한국어](user-guide.md) · **English** · [README](../README.en.md) · [Download v0.1.3 Beta](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)
 
 Turn meeting notes into a table, update one detail and save the result. If you don’t have a model server or API key yet, install Vibdle and try [adding an event with the personal assistant](#add-an-event-with-the-personal-assistant).
 
@@ -17,7 +17,7 @@ Both editions open in a browser on your computer. Choose the edition that connec
 | **Local** · A vLLM or SGLang server on your computer or private network | `Vibdle-Local-Windows-x64-Setup.exe` | `Vibdle-Local-macOS-arm64.zip` |
 | **API** · Your own OpenRouter, OpenAI or Anthropic API key | `Vibdle-API-Windows-x64-Setup.exe` | `Vibdle-API-macOS-arm64.zip` |
 
-1. From **Assets** on the [release page](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.2-beta), download **one file** from the table and `SHA256SUMS.txt`. Local needs a separate model server running to generate documents.
+1. From **Assets** on the [release page](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta), download **one file** from the table and `SHA256SUMS.txt`. Local needs a separate model server running to generate documents.
 2. In your download folder, run the command below for your system. Compare the result with the value next to the same filename in `SHA256SUMS.txt`. If they differ, stop before opening the file. This release has no Windows publisher signature, macOS Developer ID signature or Apple notarization. You can also [verify the build’s origin](../README.en.md#verify-a-release).
 3. On **Windows**, run the installer, then open **Vibdle Local** or **Vibdle API** from the Start menu. On **Mac**, unzip the archive and open **Vibdle Local.command** or **Vibdle API.command**. Keep the `dist` folder beside the launcher. If a warning appears, see [Open a blocked app](#open-a-blocked-app).
 4. Leave the command window open while you use Vibdle. If your browser doesn’t open automatically, copy the full `http://127.0.0.1:…` address from that window into your browser. To quit Vibdle, press `Ctrl+C` in the command window.
