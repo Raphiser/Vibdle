@@ -323,7 +323,7 @@ MCP는 stdio와 Streamable HTTP, 스킬은 직접 작성과 SKILL.md 가져오�
 v0.1.1 Beta부터 태그에서 빌드한 4개 파일과 브라우저 검사를 모두 통과하면 SHA256SUMS.txt를 만들고 [GitHub에 원본 4개와 체크섬 파일의 빌드 출처를 증명](https://github.com/Raphiser/Vibdle/attestations)한다. 내려받은 폴더에서 GitHub CLI로 확인한다. 설치 파일도 같은 명령의 파일명을 바꿔 확인할 수 있다. 다른 버전은 해당 릴리스 태그를 사용한다.
 
 ```sh
-gh attestation verify SHA256SUMS.txt -R Raphiser/Vibdle --source-ref refs/tags/v0.1.2-beta --signer-workflow Raphiser/Vibdle/.github/workflows/windows.yml
+gh attestation verify SHA256SUMS.txt -R Raphiser/Vibdle --source-ref refs/tags/v0.1.3-beta --signer-workflow Raphiser/Vibdle/.github/workflows/windows.yml
 ```
 
 macOS에서는 `shasum -a 256 파일명`, Windows PowerShell에서는 `Get-FileHash -Algorithm SHA256 파일명`으로 계산한 값을 검증된 목록의 해당 행과 대조한다. Windows 게시자 서명과 macOS Developer ID 서명·Apple 공증은 적용하지 않았다.

@@ -1,6 +1,6 @@
 # Vibdle by Raphiser · 데이터 저장과 전송 안내
 
-Vibdle v0.1.2 Beta · [English summary](#english-summary)
+Vibdle v0.1.3 Beta · [English summary](#english-summary)
 
 **업무 대화와 개인 기록은 이 기기에 암호화되지 않은 파일로 저장됩니다.** 같은 운영체제 계정이나 해당 폴더에 접근할 수 있는 사람은 내용을 읽을 수 있습니다. 공용 기기에서는 민감한 자료를 다루지 마세요.
 

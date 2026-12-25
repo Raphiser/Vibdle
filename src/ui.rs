@@ -555,6 +555,12 @@ impl Server {
                     self.html.clone(),
                 ));
             }
+            (Method::Get, "/load.js") => {
+                return Ok(Response::content(
+                    "text/javascript; charset=utf-8",
+                    include_bytes!("../ui/load.js").as_slice(),
+                ));
+            }
             (Method::Get, "/guidance.js") => {
                 return Ok(Response::content(
                     "text/javascript; charset=utf-8",

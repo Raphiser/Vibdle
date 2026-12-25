@@ -1,6 +1,6 @@
 # Vibdle 사용 가이드
 
-**한국어** · [English](user-guide.en.md) · [README](../README.md) · [v0.1.2 Beta 다운로드](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.2-beta)
+**한국어** · [English](user-guide.en.md) · [README](../README.md) · [v0.1.3 Beta 다운로드](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)
 
 회의 메모를 표로 정리하고, 빠진 내용을 고친 뒤 파일로 저장해 봅니다. 모델 서버나 API 키가 아직 없다면 설치 후 [개인 비서로 일정 기록하기](#개인-비서로-일정-기록하기)부터 시작하세요.
 
@@ -15,7 +15,7 @@
 | **Local** · 내 PC 또는 내부망의 vLLM·SGLang 서버 | `Vibdle-Local-Windows-x64-Setup.exe` | `Vibdle-Local-macOS-arm64.zip` |
 | **API** · 본인 키로 OpenRouter, OpenAI 또는 Anthropic에 연결 | `Vibdle-API-Windows-x64-Setup.exe` | `Vibdle-API-macOS-arm64.zip` |
 
-1. [릴리스의 Assets](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.2-beta)에서 표에 맞는 **파일 하나**와 `SHA256SUMS.txt`를 받으세요. Local에서 문서를 생성하려면 별도로 실행 중인 모델 서버가 필요합니다.
+1. [릴리스의 Assets](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)에서 표에 맞는 **파일 하나**와 `SHA256SUMS.txt`를 받으세요. Local에서 문서를 생성하려면 별도로 실행 중인 모델 서버가 필요합니다.
 2. 설치 파일이 있는 폴더에서 아래 명령으로 계산한 값을 체크섬 목록의 같은 파일명 옆 값과 비교하세요. 다르면 실행을 멈추세요. 이 버전에는 Windows 게시자 서명과 macOS Developer ID 서명·공증이 없습니다. [빌드 출처 확인 방법](../README.md#배포-파일-검증)도 참고하세요.
 3. **Windows**에서는 설치 후 시작 메뉴에서 **Vibdle Local** 또는 **Vibdle API**를 엽니다. **Mac**에서는 압축을 푼 뒤 **Vibdle Local.command** 또는 **Vibdle API.command**를 엽니다. 옆에 있는 `dist` 폴더를 함께 두세요. 경고가 나오면 [막힌 앱 여는 방법](#막힌-앱-여는-방법)을 보세요.
 4. 실행 창을 열어 둔 채 브라우저에서 사용하세요. 자동으로 열리지 않으면 실행 창에 나온 `http://127.0.0.1:…` 주소 전체를 복사해 여세요. 종료할 때는 실행 창에서 `Ctrl+C`를 누르세요.

@@ -326,6 +326,7 @@ fn ui_requires_a_loopback_session_and_serves_embedded_assets() {
     for (path, content_type) in [
         ("/style.css", "text/css"),
         ("/icons.js", "javascript"),
+        ("/load.js", "javascript"),
         ("/app.js", "javascript"),
         ("/workspace.js", "javascript"),
         ("/turns.js", "javascript"),

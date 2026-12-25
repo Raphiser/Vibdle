@@ -21,6 +21,8 @@ const prompt = '내일 오전 열 시 회의 안내 문구를 80자 이내로 �
 const answer = '내일 오전 열 시에 회의가 열립니다.';
 const calls = [];
 const errors = [];
+// Printed only when a check fails: which load was missing, and why.
+const failedLoads = [];
 let online = false;
 
 const mock = http.createServer((req, res) => {
@@ -153,6 +155,10 @@ async function session(browser, root, restored) {
     page = await browser.newPage({ locale: 'ko-KR', serviceWorkers: 'block' });
     page.setDefaultTimeout(15000);
     page.on('pageerror', (e) => errors.push(e.message));
+    page.on('requestfailed', (r) => failedLoads.push(new URL(r.url()).pathname + ' ' + r.failure()?.errorText));
+    page.on('response', (r) => {
+      if (r.status() >= 400) failedLoads.push(new URL(r.url()).pathname + ' ' + r.status());
+    });
     if (profile === 'api') return await checkCloud(page, address);
     await openLaunchAddress(page, address);
     if (!restored) {
@@ -187,7 +193,7 @@ async function session(browser, root, restored) {
     assert.deepEqual(errors, []);
     return archive.activeId;
   } catch (error) {
-    console.error({ restored, errors, requests: calls.length, screen: await page?.locator('body').innerText() });
+    console.error({ restored, errors, failedLoads, requests: calls.length, screen: await page?.locator('body').innerText() });
     throw error;
   } finally {
     lines.close();
