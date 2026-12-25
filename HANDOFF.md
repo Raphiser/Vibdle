@@ -5,7 +5,7 @@
 ## 현재 상태 (2026-12-25)
 
 - 공개 버전은 [`v0.1.3-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)(`f57fd0b`)다. 네 관점 재점검의 수정([PR 2](https://github.com/Raphiser/Vibdle/pull/2))과 Windows 화면 복구([PR 3](https://github.com/Raphiser/Vibdle/pull/3))를 담았다.
-- `claude/fix-review-and-windows`에 저장 검토 보강과 Windows CLI 수정이 있다. 푸시·병합·릴리스 전이다. 다음 버전은 `v0.1.4-beta`로 계획했다. 남은 문제를 사용자에게 보인 뒤 공개 여부를 정한다.
+- `claude/fix-review-and-windows`에 저장 검토 보강과 Windows CLI 수정이 있다. 사용자가 남은 문제를 확인하고 `v0.1.4-beta` 공개를 결정했다. 버전 표기를 올렸고 PR 검사, 병합, 태그와 릴리스가 남았다.
 - 검토 규칙은 공개 버전이 36, 이 브랜치가 37이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox는 확인하지 않았다.
 
 ## 미해결 이슈
@@ -36,8 +36,7 @@
 - Windows(`src/mcp.rs`, `src/terminal.rs`): MCP를 멈춘 상태로 시작해 Job Object에 넣고 함께 종료한다. 한꺼번에 붙여넣은 여러 줄은 질문 하나로 묶는다.
 - Windows 검증: GitHub의 Windows에서 Local Rust 테스트 161개, 하위 프로세스 정리 5회, `tests/cli-windows.py` 3회, 두 프로필 clippy가 통과했다. 같은 콘솔 시험은 수정 전 코드에서 실패한다. 진단용 브랜치 `diag/windows-console`은 삭제했다. 시험은 Windows Terminal과 같은 방식의 콘솔로 했고, 옛 콘솔 창과 실제 PC에서는 확인하지 않았다.
 - 로컬 검증: `npm test` 537개, Rust Local 169개와 API 185개(OS 키 저장소 검사 1개 제외), 두 프로필 clippy, `cargo fmt --check`, `test_package.py`, 두 빌드, `cli-terminal.py`, `installed-browser.cjs` 2종, 브라우저 검사 9개 통과. 실모델 호출은 하지 않았다.
-- `windows.yml`에 추가한 콘솔 시험 단계와 설치본 빌드는 아직 GitHub에서 실행하지 않았다.
-- 다음 담당자는 사용자다. PR, 병합과 v0.1.4-beta 공개 여부를 정한다. 새로 맡긴 일은 없다.
+- 사용자가 남은 문제를 확인한 뒤 공개까지 진행하도록 요청해 버전을 0.1.4로 올렸다. 병합과 릴리스는 Claude가 이어서 맡는다.
 
 ### 2026-12-25 · Claude · v0.1.3-beta 공개
 
