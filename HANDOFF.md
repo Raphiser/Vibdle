@@ -4,9 +4,8 @@
 
 ## 현재 상태 (2026-12-25)
 
-- 다음 버전은 `v0.1.3-beta`다. 네 관점 재점검의 수정([PR 2](https://github.com/Raphiser/Vibdle/pull/2))과 Windows 화면 복구를 담는다. 실제 공개 여부와 태그 커밋은 [릴리스 목록](https://github.com/Raphiser/Vibdle/releases)에서 확인한다. 직전 공개 버전은 `v0.1.2-beta`(`df5e3e9`)다.
+- 공개 버전은 [`v0.1.3-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)(`f57fd0b`)다. 네 관점 재점검의 수정([PR 2](https://github.com/Raphiser/Vibdle/pull/2))과 Windows 화면 복구([PR 3](https://github.com/Raphiser/Vibdle/pull/3))를 담았다.
 - 검토 규칙은 36이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox는 확인하지 않았다.
-- `diag/windows-script-load`는 Windows 연결 실패를 진단하는 원격 브랜치다. 합치지 않는다.
 - `backup/ui-before-merge-2026-12-23` 브랜치는 이전 화면 수정의 보관본이다. 합칠 필요는 없다.
 
 ## 미해결 이슈
@@ -29,6 +28,14 @@
 - (없음)
 
 ## 변경 로그
+
+### 2026-12-25 · Claude · v0.1.3-beta 공개
+
+- 사용자 요청에 따라 PR 3을 병합하고 `f57fd0b`에 태그를 달아 릴리스를 공개했다.
+- PR, `main`, 태그의 GitHub 검사가 모두 통과했다. 재실행한 작업은 없다.
+- 수정한 코드로 GitHub의 Windows에서 화면을 1,179번 열었고 모두 정상이었다. 한 번은 `app.js`가 실제로 빠졌고 스스로 복구했다. 진단용 브랜치 `diag/windows-script-load`는 삭제했다.
+- 배포 파일 다섯 개의 체크섬과 출처 증명을 확인했다. 공개 후 로그인 없이 다시 내려받아 원본과 같은지, 설명의 링크가 열리는지도 확인했다.
+- 이 기록은 문서만 바꿔 테스트는 실행하지 않았다. 새로 맡긴 일은 없다.
 
 ### 2026-12-25 · Claude · Windows 화면 깨짐 복구와 v0.1.3-beta 준비
 
