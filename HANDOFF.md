@@ -6,7 +6,6 @@
 
 - 공개 버전은 [`v0.1.3-beta`](https://github.com/Raphiser/Vibdle/releases/tag/v0.1.3-beta)(`f57fd0b`)다. 네 관점 재점검의 수정([PR 2](https://github.com/Raphiser/Vibdle/pull/2))과 Windows 화면 복구([PR 3](https://github.com/Raphiser/Vibdle/pull/3))를 담았다.
 - 검토 규칙은 36이다. 실모델 품질, 실제 키 저장소, 실제 Windows·Linux 기기, Safari·Firefox는 확인하지 않았다.
-- `backup/ui-before-merge-2026-12-23` 브랜치는 이전 화면 수정의 보관본이다. 합칠 필요는 없다.
 
 ## 미해결 이슈
 
