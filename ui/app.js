@@ -797,7 +797,13 @@ async function request(path, body) {
   }
   let response;
   try {
-    response = await fetch('/api/' + path, options);
+    response = await fetch('/api/' + path, options).catch(async error => {
+      // One refused connection does not mean that the engine has stopped. Only
+      // a lookup is safe to repeat.
+      if (body !== undefined && body !== '{"op":"list"}') throw error;
+      await new Promise(done => setTimeout(done, 100));
+      return fetch('/api/' + path, options);
+    });
   } catch {
     const engineOffline = !options.signal?.aborted;
     if (engineOffline) setTimeout(() => markOffline(engineGone), 0);

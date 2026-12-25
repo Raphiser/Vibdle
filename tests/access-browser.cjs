@@ -279,6 +279,39 @@ const server = http.createServer(async (req, res) => {
       assert.ok(await page.locator('#content p').evaluate(n => parseFloat(getComputedStyle(n).fontSize)) >= 18);
       await page.evaluate(() => { closeDialog(); document.querySelector('.type-size').click(); });
     });
+    await group('파일이나 조회 하나를 못 받아도 화면이 스스로 복구된다', async () => {
+      const lossy = async (target, times) => {
+        const context = await browser.newContext({ locale: 'ko-KR' });
+        await context.addCookies([cookie]);
+        const p = await context.newPage(), seen = [];
+        let left = times, loads = 0;
+        p.on('pageerror', e => seen.push(e.message));
+        await p.route(url => url.pathname === target, r => (left-- > 0 ? r.abort('connectionrefused') : r.continue()));
+        await p.route(url => url.pathname === '/', r => { loads++; return r.continue(); });
+        await p.goto(url, { waitUntil: 'commit' });
+        return { p, seen, loads: () => loads };
+      };
+      const ready = p => p.waitForFunction(() => document.readyState === 'complete' && typeof request === 'function' && ['ready', 'choose'].includes(connectionState()) && [...document.querySelectorAll('link[rel=stylesheet]')].every(l => l.sheet));
+      for (const target of ['/personal-language.js', '/icons.js', '/extensions.js', '/desk.css']) {
+        const { p, seen, loads } = await lossy(target, 1);
+        await ready(p);
+        assert.equal(loads(), 2, target);
+        assert.deepEqual(seen, [], target);
+        assert.equal(await p.evaluate(() => sessionStorage.getItem('vibdle.reloads')), null, target);
+        await p.context().close();
+      }
+      for (const target of ['/api/status', '/api/conversations', '/api/models']) {
+        const { p, loads } = await lossy(target, 1);
+        await ready(p);
+        assert.equal(loads(), 1, target);
+        await p.context().close();
+      }
+      // A file that never arrives must not reload the page forever.
+      const { p, loads } = await lossy('/personal-language.js', Infinity);
+      await p.waitForTimeout(2500);
+      assert.equal(loads(), 4);
+      await p.context().close();
+    });
     await group('앱이 꺼지면 어느 화면에서든 꺼졌다고 알린다', async () => {
       await fresh();
       const exited = once(child, 'exit');
