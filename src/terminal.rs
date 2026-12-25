@@ -1,6 +1,7 @@
 //! One line, or one paste, from the person at the keyboard. The terminal's own
 //! line mode stops at about 1,000 bytes on macOS and splits a pasted text into
-//! separate questions. Pipes and other platforms keep reading plain lines.
+//! separate questions. A Windows console keeps its own line editing, and the
+//! lines that arrive together become one question. Pipes keep reading lines.
 use crate::Result;
 use std::io::{self, Write};
 
@@ -13,14 +14,67 @@ pub fn ask(label: &str) -> Result<Option<String>> {
         return answer;
     }
     let _ = write!(io::stderr(), "{label}").and_then(|_| io::stderr().flush());
-    let mut line = String::new();
-    let size = io::stdin()
-        .read_line(&mut line)
-        .map_err(|error| match error.kind() {
+    let mut text = String::new();
+    let size = read_line(&mut text)?;
+    #[cfg(windows)]
+    while size > 0 && windows::more() && read_line(&mut text)? > 0 {}
+    Ok((size > 0).then(|| text.trim().replace("\r\n", "\n")))
+}
+fn read_line(text: &mut String) -> Result<usize> {
+    io::stdin().read_line(text).map_err(|error| {
+        match error.kind() {
             io::ErrorKind::InvalidData => NOT_UTF8,
             _ => "입력을 읽지 못했습니다.",
-        })?;
-    Ok((size > 0).then(|| line.trim().to_owned()))
+        }
+        .into()
+    })
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::{
+        io,
+        os::windows::io::AsRawHandle,
+        thread,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::System::Console::{INPUT_RECORD, KEY_EVENT, PeekConsoleInputW};
+
+    // Whether more text follows the line that was just read. A person cannot
+    // type the next line this fast, but a terminal may deliver a paste in parts.
+    pub fn more() -> bool {
+        let deadline = Instant::now() + Duration::from_millis(80);
+        loop {
+            let mut events = [INPUT_RECORD::default(); 128];
+            let mut count = 0;
+            let read = unsafe {
+                PeekConsoleInputW(
+                    io::stdin().as_raw_handle(),
+                    events.as_mut_ptr(),
+                    events.len() as u32,
+                    &mut count,
+                )
+            };
+            // Not a console, such as a pipe.
+            if read == 0 {
+                return false;
+            }
+            let typed = events[..count as usize].iter().any(|event| {
+                u32::from(event.EventType) == KEY_EVENT && {
+                    let key = unsafe { event.Event.KeyEvent };
+                    // The line feed belongs to the line end that was just read.
+                    key.bKeyDown != 0 && !matches!(unsafe { key.uChar.UnicodeChar }, 0 | 0x0a)
+                }
+            });
+            if typed {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 #[cfg(unix)]

@@ -100,6 +100,9 @@ jobs:
           if ($manifest.directory -ne (Join-Path $env:LOCALAPPDATA 'Vibdle\${{ matrix.folder }}')) { throw 'Unexpected Windows profile path' }
           $help = & $exe --help 2>&1
           if ($LASTEXITCODE -ne 0 -or (("$help" -match 'Vibdle API') -ne ('${{ matrix.profile }}' -eq 'cloud'))) { throw 'Unexpected build profile' }
+      - name: Type and paste into a real console
+        if: matrix.profile == 'local'
+        run: python tests/cli-windows.py target/x86_64-pc-windows-msvc/release/vibdle.exe
       - name: Check that the executable needs no C++ redistributable
         shell: pwsh
         run: |
