@@ -48,6 +48,8 @@ struct Remote {
 }
 struct Local {
     child: Child,
+    #[cfg(windows)]
+    job: job::Job,
     sender: mpsc::Sender<Frame>,
     stopped: bool,
 }
@@ -58,6 +60,8 @@ impl Local {
         self.stopped = true;
         #[cfg(unix)]
         groups::signal(self.child.id(), libc::SIGKILL);
+        #[cfg(windows)]
+        self.job.stop();
         let _ = self.child.kill();
     }
     // Look without reaping, so the group ID stays valid until it is signalled.
@@ -175,6 +179,108 @@ mod groups {
     }
 }
 
+// Windows has no process groups to signal. A job holds the launcher and every
+// process it starts, and Windows ends them all when the last handle closes.
+// That also covers Ctrl+C and a closed console window.
+#[cfg(windows)]
+mod job {
+    use std::{
+        io,
+        os::windows::{
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
+            process::CommandExt,
+        },
+        process::{Child, Command},
+    };
+    use windows_sys::Win32::{
+        Foundation::INVALID_HANDLE_VALUE,
+        System::{
+            Diagnostics::ToolHelp::{
+                CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                Thread32Next,
+            },
+            JobObjects::{
+                AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+                SetInformationJobObject, TerminateJobObject,
+            },
+            Threading::{CREATE_SUSPENDED, OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+        },
+    };
+
+    pub struct Job(OwnedHandle);
+    fn checked(ok: bool) -> io::Result<()> {
+        if ok {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    impl Job {
+        fn new() -> io::Result<Self> {
+            // No attributes, so the tools cannot inherit the handle and keep
+            // their own job open.
+            let handle = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+            checked(!handle.is_null())?;
+            let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            checked(
+                unsafe {
+                    SetInformationJobObject(
+                        job.0.as_raw_handle(),
+                        JobObjectExtendedLimitInformation,
+                        (&raw const limits).cast(),
+                        size_of_val(&limits) as u32,
+                    )
+                } != 0,
+            )?;
+            Ok(job)
+        }
+        pub fn stop(&self) {
+            unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) };
+        }
+    }
+
+    // The process starts suspended. It joins the job before it can start
+    // another process outside of it.
+    pub fn spawn(command: &mut Command) -> io::Result<(Child, Job)> {
+        let job = Job::new()?;
+        let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+        let joined = checked(
+            unsafe { AssignProcessToJobObject(job.0.as_raw_handle(), child.as_raw_handle()) } != 0,
+        )
+        .and_then(|_| resume(child.id()));
+        if let Err(error) = joined {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+        Ok((child, job))
+    }
+    // The standard library does not hand out the main thread.
+    fn resume(process: u32) -> io::Result<()> {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        checked(snapshot != INVALID_HANDLE_VALUE)?;
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(snapshot) };
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut found = unsafe { Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while found {
+            if entry.th32OwnerProcessID == process {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID) };
+                checked(!thread.is_null())?;
+                let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+                return checked(unsafe { ResumeThread(thread.as_raw_handle()) } != u32::MAX);
+            }
+            found = unsafe { Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
 fn read(reader: &mut impl BufRead) -> Result<Value> {
     let mut line = String::new();
     let size = reader
@@ -231,13 +337,19 @@ impl Client {
         }
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd
-            .envs(&config.env)
+        cmd.envs(&config.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| "MCP 실행 파일을 확인하세요.")?;
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        let started = job::spawn(&mut cmd);
+        #[cfg(not(windows))]
+        let started = cmd.spawn();
+        let started = started.map_err(|_| "MCP 실행 파일을 확인하세요.")?;
+        #[cfg(windows)]
+        let (mut child, job) = started;
+        #[cfg(not(windows))]
+        let mut child = started;
         #[cfg(unix)]
         groups::add(child.id());
         let mut input = BufReader::new(child.stdout.take().unwrap());
@@ -245,6 +357,8 @@ impl Client {
         let (sender, receiver) = mpsc::channel::<Frame>();
         let local = Local {
             child,
+            #[cfg(windows)]
+            job,
             sender,
             stopped: false,
         };
@@ -642,6 +756,114 @@ pub(crate) mod tests {
                     .success()
             });
             assert!(gone, "the launcher's child is still running");
+        }
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::{
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+        path::{Path, PathBuf},
+    };
+    use windows_sys::Win32::{
+        Foundation::WAIT_OBJECT_0,
+        System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
+    };
+
+    // A busy machine may start a program slowly.
+    const PATIENCE: Duration = Duration::from_secs(30);
+
+    // A server that starts another program, as npx does, and then takes a call.
+    fn server(file: &Path, last: &str) -> Config {
+        let hello = json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":VERSION,"capabilities":{"tools":{}}}});
+        let list = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[{"name":"run","inputSchema":{"type":"object"}}]}});
+        // Node is already required to test the web page.
+        let script = format!(
+            "const c=require('child_process').spawn('ping.exe',['-n','120','127.0.0.1'],{{stdio:'ignore'}}); \
+             const say=v=>console.log(JSON.stringify(v)); let n=0; \
+             require('readline').createInterface({{input:process.stdin}}).on('line',()=>{{ n++; \
+             if(n===1) say({hello}); if(n===3) say({list}); \
+             if(n===4) {{ require('fs').writeFileSync({}, String(c.pid)); {last} }} }});",
+            json!(file)
+        );
+        Config {
+            command: "node.exe".into(),
+            args: vec!["-e".into(), script],
+            allowed_tools: vec!["run".into()],
+            env: BTreeMap::new(),
+        }
+    }
+    fn note() -> PathBuf {
+        std::env::temp_dir().join(format!("vibdle-mcp-{}", getrandom::u64().unwrap()))
+    }
+    fn open(file: &Path) -> Option<OwnedHandle> {
+        let id = std::fs::read_to_string(file).ok()?.trim().parse().ok()?;
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
+        (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+    fn ended(process: &OwnedHandle, wait: u32) -> bool {
+        unsafe { WaitForSingleObject(process.as_raw_handle(), wait) == WAIT_OBJECT_0 }
+    }
+
+    #[test]
+    fn a_stopped_tool_ends_with_its_child_processes() {
+        let file = note();
+        let child = std::sync::Mutex::new(None);
+        let check = || {
+            let mut child = child.lock().unwrap();
+            if child.is_none() {
+                *child = open(&file);
+            }
+            match &*child {
+                Some(process) => {
+                    assert!(!ended(process, 0), "the child ended by itself");
+                    Err("중단".to_owned())
+                }
+                None => Ok(()),
+            }
+        };
+        let config = server(&file, "");
+        let mut client = Client::connect(&config, PATIENCE, &check).unwrap();
+        assert_eq!(client.list(&check).unwrap().len(), 1);
+        assert_eq!(client.call("run", &json!({}), &check).unwrap_err(), "중단");
+        drop(client);
+        let child = child.into_inner().unwrap().unwrap();
+        assert!(ended(&child, 5000), "the launcher's child is still running");
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn a_finished_tool_leaves_no_child_process_behind() {
+        let file = note();
+        let reply = r#"say({jsonrpc:'2.0',id:3,result:{structuredContent:{ok:true}}}); process.exitCode=0; c.unref(); process.stdin.destroy();"#;
+        let config = server(&file, reply);
+        let mut client = Client::connect(&config, PATIENCE, &|| Ok(())).unwrap();
+        assert_eq!(client.list(&|| Ok(())).unwrap().len(), 1);
+        let result = client.call("run", &json!({}), &|| Ok(())).unwrap();
+        assert_eq!(result, json!({"ok": true}));
+        let child = open(&file).unwrap();
+        assert!(!ended(&child, 0));
+        drop(client);
+        assert!(ended(&child, 5000), "the launcher's child is still running");
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    // What Windows does when Vibdle itself is closed or crashes.
+    #[test]
+    fn closing_the_last_handle_ends_the_job() {
+        let mut command = Command::new("ping.exe");
+        command
+            .args(["-n", "120", "127.0.0.1"])
+            .stdout(Stdio::null());
+        let (mut child, job) = job::spawn(&mut command).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        drop(job);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while child.try_wait().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "the process is still running");
+            thread::sleep(Duration::from_millis(20));
         }
     }
 }

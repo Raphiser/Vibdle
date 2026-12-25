@@ -292,7 +292,9 @@ const TaskEngine = (() => {
       /각\s*(?:문단|항목|문장|행)|각각|마다|표\s*(?:아래|위|밑|뒤)|제목|단락|(?<![가-힣])인용|예시/.test(request)
     )
       return '';
-    const limit = request.match(/(?<![가-힣\d])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|\d+)\s*문장\s*(?:이내|이하)/);
+    const limit = request.match(/(?<![가-힣\d])(한|두|세|네|다섯|여섯|일곱|여덟|아홉|열|\d+)\s*문장\s*(?:이내|이하)/) ||
+      // "세 문장으로 소개해 줘" ends the request. "요약하고 표로" goes on.
+      request.match(/(?<![가-힣\d])(두|세|네|다섯|여섯|일곱|여덟|아홉|열|[2-9]|\d\d)\s*문장으로\s*(?:짧게\s*|간단히\s*)?(?:소개|써|요약|설명|정리|작성|답)[가-힣]*\s*(?:줘|주세요|줄래)/);
     if (!limit || /문장.*(?:제한.*(?:해제|없|취소)|이내로?\s*(?:쓰지|하지))/.test(request)) return '';
     const max = countWords[limit[1]] || Number(limit[1]);
     const size = draft.split(/[.!?。？！]+(?:\s+|$)/).filter((s) => s.trim()).length;
@@ -354,6 +356,9 @@ const TaskEngine = (() => {
     const names = clause.match(
       /(?:[A-Z가-힣]{0,12}팀\s*)?(?:회의(?!실)|교육|미팅|세미나|워크숍|연수|면접|상담|검진|설명회|훈련|발표회?|시연|수업|시험|강의|리허설|모임|연습|공연|인터뷰|투어|행사\s*[A-Z])(?:\s*[A-Z])?/g
     );
+    // "B팀은 오후 4시에 발표해" tells the teams apart, not the word "발표".
+    const team = /(?:^|\s)([가-힣A-Za-z0-9]{1,12}팀)(?:은|는)\s/.exec(clause)?.[1];
+    if (names && team && !names.some((name) => name.includes('팀'))) return [team];
     if (names) return distinct(names.map((name) => name.replace(/\s/g, '')));
     // An explicitly named topic can also identify other kinds of events.
     const topic = /(?:^|[\s|])([가-힣A-Za-z0-9]{1,20})(?:은|는|이|가)\s*(?:오전|오후)?\s*\d{1,2}(?:시|:)/.exec(
@@ -380,13 +385,14 @@ const TaskEngine = (() => {
   }
   function eventMismatch(event, expected, rows) {
     const namedTopic = !eventNames(event).length;
+    const team = event.endsWith('팀');
     const relevant = rows.filter((row) =>
-      row.events.length
+      team ? row.clause.includes(event) : row.events.length
         ? row.events.some((name) => name === event || (!event.includes('팀') && name.endsWith('팀' + event)))
         : namedTopic && row.clause.includes(event)
     );
     const missing = { event, expected: expected.text };
-    if (!relevant.length || distinct(relevant.flatMap((row) => row.events)).length > 1) return missing;
+    if (!relevant.length || (!team && distinct(relevant.flatMap((row) => row.events)).length > 1)) return missing;
     const row = relevant.find((r) => r.times.some(v => v.value !== expected.value));
     if (!row) return;
     // For ambiguous ranges show the intended value without guessing which
