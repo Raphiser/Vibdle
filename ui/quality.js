@@ -20,7 +20,7 @@ const qualityEnabled = () => (readCookie(qualityKey()) ?? getStorage('localStora
 
 // Bump when the local checks, interpretation of citations or rules change.
 // A document's revision and the rules used to review it are independent.
-const reviewRuleVersion = 36;
+const reviewRuleVersion = 37;
 const reviewRequestLimit = 3;
 // Longer than the server ever waits for one review (150 seconds).
 const reviewTimeLimit = 155000;
